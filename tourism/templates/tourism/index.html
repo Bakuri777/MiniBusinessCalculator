@@ -1,0 +1,898 @@
+{% extends "base.html" %}
+
+{% block content %}
+<style>
+    .acct-wrap { margin: 18px 0 40px; font-size: 16px; line-height: 1.45; }
+    .acct-wrap h1 { font-size: 26px; margin-bottom: 16px; }
+    .acct-wrap h2 { font-size: 20px; margin: 24px 0 12px; }
+    .msg-list { list-style: none; padding: 0; margin: 0 0 16px; }
+    .msg-item { padding: 8px 12px; border-radius: 5px; margin-bottom: 8px; font-size: 14px; border: 1px solid #ccc; background: #f8f9fa; }
+    .msg-item.success { background: #e6f4ea; border-color: #b7e1cd; color: #137333; }
+    .msg-item.error { background: #fce8e6; border-color: #f6aea9; color: #c5221f; }
+    .toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px; margin-bottom: 16px; }
+    .filter-group { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; font-size: 15px; }
+    .filter-group a { text-decoration: none; padding: 6px 11px; border: 1px solid #ccc; border-radius: 5px; color: #222; font-size: 14px; background: #fff; }
+    .filter-group a.active { background: #222; color: #fff; border-color: #222; }
+    .toolbar form, .toolbar label, .toolbar select { font-size: 14px; }
+    .toolbar select { padding: 4px 8px; }
+
+    /* ადმინისთვის თანამშრომლის დამატების ფორმა */
+    .add-emp-box {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+        padding: 10px 12px;
+        margin-bottom: 16px;
+        border: 1px solid #d0d7de;
+        border-radius: 6px;
+        background: #f6f8fa;
+        font-size: 14px;
+    }
+    .add-emp-box input[type="text"] {
+        height: 30px;
+        padding: 4px 8px;
+        font-size: 13px;
+        border: 1px solid #c5c9d0;
+        border-radius: 4px;
+        background: #fff;
+        min-width: 190px;
+    }
+    .btn-add-emp {
+        height: 30px;
+        padding: 0 14px;
+        font-size: 13px;
+        font-weight: 600;
+        border: 1px solid #1f2328;
+        border-radius: 4px;
+        background: #222;
+        color: #fff;
+        cursor: pointer;
+    }
+    .btn-add-emp:hover { background: #3b4048; }
+
+    .table-scroll { width: 100%; overflow-x: auto; margin-bottom: 12px; }
+    .acct-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    .acct-table th, .acct-table td { border: 1px solid #ccc; padding: 5px 7px; text-align: left; white-space: nowrap; vertical-align: middle; }
+    .acct-table th.tx-col { background: #eef5ff; }
+    .acct-table th.exp-col { background: #fff8e6; }
+    .acct-table th.date-col { text-align: center; }
+    .acct-table td.tx-cell { background: #fcfdff; }
+    .acct-table td.exp-cell { background: #fffdf7; }
+    .acct-table td.date-cell { text-align: center; }
+    .cell-form { display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; margin: 0; }
+    .cell-input, .cell-select {
+        box-sizing: border-box;
+        height: 28px;
+        line-height: 20px;
+        padding: 3px 6px;
+        font-size: 13px;
+        border: 1px solid #c5c9d0;
+        border-radius: 4px;
+        background: #fff;
+        color: #111;
+        vertical-align: middle;
+        transition: border-color 0.15s ease, background-color 0.2s ease;
+    }
+    .cell-input.saved, .cell-select.saved {
+        border-color: #188038;
+        background-color: #e6f4ea;
+    }
+    .cell-input.err, .cell-select.err {
+        border-color: #c5221f;
+        background-color: #fce8e6;
+    }
+    .cell-input.txt { width: 140px; }
+    .cell-input.num-in { width: 86px; text-align: right; }
+    .cell-input.date-in { width: 116px; text-align: center; cursor: pointer; }
+    .cell-select.svc-sel, .cell-select.ptype-sel { min-width: 135px; cursor: pointer; }
+    .calc-val { font-weight: 600; color: #1f2937; text-align: right; }
+    .num { text-align: right !important; }
+    .cards { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 26px; }
+    .card { border: 1px solid #ddd; padding: 14px 18px; border-radius: 6px; min-width: 175px; background: #fafafa; font-size: 16px; }
+    .pagination-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin: 12px 0 30px; font-size: 15px; }
+    .pagination-links { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 14px; }
+    .pagination-links a, .pagination-links span { padding: 5px 10px; border: 1px solid #ddd; border-radius: 4px; text-decoration: none; color: #222; }
+    .pagination-links .current { background: #222; color: #fff; border-color: #222; font-weight: bold; }
+
+    /* კალენდრის პოპაპი */
+    .mini-cal {
+        position: fixed;
+        z-index: 9999;
+        background: #fff;
+        border: 1px solid #bbb;
+        border-radius: 6px;
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
+        padding: 10px;
+        width: 248px;
+        font-size: 13px;
+        display: none;
+    }
+    .mini-cal-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 8px;
+        font-weight: 600;
+    }
+    .mini-cal-btn {
+        border: 1px solid #ccc;
+        background: #f8f9fa;
+        border-radius: 4px;
+        padding: 2px 8px;
+        cursor: pointer;
+        font-size: 13px;
+    }
+    .mini-cal-btn:hover { background: #e9ecef; }
+    .mini-cal-grid {
+        display: grid;
+        grid-template-columns: repeat(7, 1fr);
+        gap: 3px;
+        text-align: center;
+    }
+    .mini-cal-dow {
+        font-size: 11px;
+        color: #666;
+        font-weight: 600;
+        padding-bottom: 4px;
+    }
+    .mini-cal-day {
+        border: 1px solid transparent;
+        background: #fff;
+        border-radius: 4px;
+        padding: 4px 0;
+        cursor: pointer;
+        font-size: 12px;
+    }
+    .mini-cal-day:hover:not(:disabled) {
+        background: #eef5ff;
+        border-color: #9ec5fe;
+    }
+    .mini-cal-day.selected {
+        background: #222;
+        color: #fff;
+        font-weight: 600;
+    }
+    .mini-cal-day:disabled {
+        color: #ccc;
+        cursor: default;
+    }
+</style>
+
+<div class="acct-wrap">
+    <h1>
+        ფინანსური აღრიცხვა
+        {% if selected_employee %}— {{ selected_employee }}{% else %}— ყველა თანამშრომელი{% endif %}
+    </h1>
+
+    <ul class="msg-list" id="ajax-messages">
+        {% for message in messages %}
+            <li class="msg-item {{ message.tags }}">{{ message }}</li>
+        {% endfor %}
+    </ul>
+
+
+    <div class="filter-group" id="employee-filter-group">
+        <strong>თანამშრომელი:</strong>
+        <a href="?sort={{ current_sort }}&per_page={{ per_page }}"
+           class="{% if not selected_employee %}active{% endif %}">ყველა</a>
+        {% for emp in employees %}
+            <a href="?employee={{ emp|urlencode }}&sort={{ current_sort }}&per_page={{ per_page }}"
+               class="{% if selected_employee == emp %}active{% endif %}">{{ emp }}</a>
+        {% endfor %}
+    </div>
+
+    <div class="toolbar">
+        <div class="filter-group" style="margin-bottom:0;">
+            <strong>დალაგება:</strong>
+            <a href="?{% if selected_employee %}employee={{ selected_employee|urlencode }}&{% endif %}sort=id&per_page={{ per_page }}&page=1"
+               class="{% if current_sort == 'id' %}active{% endif %}">ID ↑</a>
+            <a href="?{% if selected_employee %}employee={{ selected_employee|urlencode }}&{% endif %}sort=-id&per_page={{ per_page }}&page=1"
+               class="{% if current_sort == '-id' %}active{% endif %}">ID ↓</a>
+            <a href="?{% if selected_employee %}employee={{ selected_employee|urlencode }}&{% endif %}sort=date&per_page={{ per_page }}&page=1"
+               class="{% if current_sort == 'date' %}active{% endif %}">თარიღი ↑</a>
+            <a href="?{% if selected_employee %}employee={{ selected_employee|urlencode }}&{% endif %}sort=-date&per_page={{ per_page }}&page=1"
+               class="{% if current_sort == '-date' %}active{% endif %}">თარიღი ↓</a>
+        </div>
+
+        <form method="get" style="display:flex; gap:8px; align-items:center; font-size:14px;">
+            {% if selected_employee %}
+                <input type="hidden" name="employee" value="{{ selected_employee }}">
+            {% endif %}
+            <input type="hidden" name="sort" value="{{ current_sort }}">
+            <input type="hidden" name="page" value="1">
+            <label>
+                სტრიქონი/გვ.:
+                <select name="per_page" onchange="this.form.submit()">
+                    {% for n in allowed_per_page %}
+                        <option value="{{ n }}" {% if per_page == n %}selected{% endif %}>{{ n }}</option>
+                    {% endfor %}
+                </select>
+            </label>
+        </form>
+    </div>
+
+    <div class="cards">
+        <div class="card"><strong>სულ ღირებულება:</strong><br><span data-summary-key="total_price_gel">{{ summary.total_price_gel }}</span> ₾</div>
+        <div class="card"><strong>გადახდილი (₾):</strong><br><span data-summary-key="total_paid_gel">{{ summary.total_paid_gel }}</span> ₾</div>
+        <div class="card"><strong>დავალიანება:</strong><br><span data-summary-key="total_debt_gel">{{ summary.total_debt_gel }}</span> ₾</div>
+        <div class="card"><strong>სულ ხარჯი (₾):</strong><br><span data-summary-key="total_cost_gel">{{ summary.total_cost_gel }}</span> ₾</div>
+        <div class="card"><strong>მოგება (ტრანზ.):</strong><br><span data-summary-key="total_profit_gel">{{ summary.total_profit_gel }}</span> ₾</div>
+        <div class="card"><strong>საოფისე გატანილი (₾):</strong><br><span data-summary-key="total_withdrawn_gel">{{ summary.total_withdrawn_gel }}</span> ₾</div>
+        <div class="card"><strong>წმინდა მოგება:</strong><br><span data-summary-key="net_profit_after_office_gel">{{ summary.net_profit_after_office_gel }}</span> ₾</div>
+    </div>
+
+    <h2>სერვისები და საოფისე ხარჯები (ტრანზ.: {{ summary.transactions_count }}, საოფისე: {{ summary.expenses_count }})</h2>
+
+    <div class="table-scroll">
+        <table class="acct-table">
+            <thead>
+            <tr>
+                <th class="tx-col">#</th>
+                <th class="tx-col date-col">თარიღი (დდ/თთ/წწწწ)</th>
+                <th class="tx-col">სახელი გვარი</th>
+                <th class="tx-col">სერვისი</th>
+                <th class="tx-col num">სრული ღირ. (₾)</th>
+                <th class="tx-col num">გადახდილი</th>
+                <th class="tx-col">ვალ.</th>
+                <th class="tx-col">გადახდის ტიპი</th>
+                <th class="tx-col num">კურსი (გად.)</th>
+                <th class="tx-col num">გადახდილი (₾)</th>
+                <th class="tx-col num">ვალი</th>
+                <th class="tx-col num">ხარჯი</th>
+                <th class="tx-col">ხარჯის ვალ.</th>
+                <th class="tx-col">ყიდვის ტიპი</th>
+                <th class="tx-col num">კურსი (ხარჯი)</th>
+                <th class="tx-col num">ხარჯი (₾)</th>
+                <th class="tx-col num">მოგება</th>
+                <th class="tx-col num">ბონუსი</th>
+                <th class="tx-col">ტელ</th>
+                <th class="tx-col">შენიშვნა</th>
+
+                <th class="exp-col">საოფისე ხარჯი</th>
+                <th class="exp-col date-col">ხარჯის თარიღი (დდ/თთ/წწწწ)</th>
+                <th class="exp-col num">გატანილი</th>
+                <th class="exp-col">ვალ.</th>
+                <th class="exp-col num">კურსი (გატ.)</th>
+                <th class="exp-col num">გატანილი (₾)</th>
+                <th class="exp-col">მიმღები</th>
+                <th class="exp-col num">ნაშთი (დღის ბოლო)</th>
+                <th class="exp-col">ნაშთის ვალ.</th>
+                <th class="exp-col num">თვის საწყისი ნაშთი</th>
+                <th class="exp-col">ხარჯის შენიშვნა</th>
+            </tr>
+            </thead>
+            <tbody>
+            {% for row in rows %}
+            {% with tx=row.tx exp=row.exp %}
+            <tr {% if tx %}data-tx-id="{{ tx.pk }}"{% endif %} {% if exp %}data-exp-id="{{ exp.pk }}"{% endif %}>
+                <td class="tx-cell">{{ rows.start_index|add:forloop.counter0 }}</td>
+
+                <td class="tx-cell date-cell">
+                    {% if tx %}
+                    <form method="post" action="{% url 'update_transaction_field' tx.pk %}" class="cell-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="date">
+                        <input type="text"
+                               name="value"
+                               value="{{ tx.date|date:'d/m/Y' }}"
+                               placeholder="დდ/თთ/წწწწ"
+                               class="cell-input date-in">
+                    </form>
+                    {% else %}-{% endif %}
+                </td>
+
+                <td class="tx-cell">
+                    {% if tx %}
+                    <form method="post" action="{% url 'update_transaction_field' tx.pk %}" class="cell-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="full_name">
+                        <input type="text" name="value" value="{{ tx.full_name }}" class="cell-input txt">
+                    </form>
+                    {% else %}-{% endif %}
+                </td>
+
+                <td class="tx-cell">
+                    {% if tx %}
+                    <form method="post" action="{% url 'update_transaction_field' tx.pk %}" class="cell-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="service">
+                        <select name="value" class="cell-select svc-sel">
+                            {% for opt in service_options %}
+                                <option value="{{ opt }}" {% if tx.service == opt %}selected{% endif %}>{{ opt }}</option>
+                            {% endfor %}
+                        </select>
+                    </form>
+                    {% else %}-{% endif %}
+                </td>
+
+                <td class="tx-cell num">
+                    {% if tx %}
+                    <form method="post" action="{% url 'update_transaction_field' tx.pk %}" class="cell-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="total_price_gel">
+                        <input type="text" name="value" value="{{ tx.total_price_gel }}" class="cell-input num-in">
+                    </form>
+                    {% else %}-{% endif %}
+                </td>
+
+                <td class="tx-cell num">
+                    {% if tx %}
+                    <form method="post" action="{% url 'update_transaction_field' tx.pk %}" class="cell-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="paid_amount">
+                        <input type="text" name="value" value="{{ tx.paid_amount }}" class="cell-input num-in">
+                    </form>
+                    {% else %}-{% endif %}
+                </td>
+
+                <td class="tx-cell">
+                    {% if tx %}
+                    <form method="post" action="{% url 'update_transaction_field' tx.pk %}" class="cell-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="payment_currency">
+                        <select name="value" class="cell-select">
+                            {% for cur in currency_choices %}
+                                <option value="{{ cur }}" {% if tx.payment_currency == cur %}selected{% endif %}>{{ cur }}</option>
+                            {% endfor %}
+                        </select>
+                    </form>
+                    {% else %}-{% endif %}
+                </td>
+
+                <td class="tx-cell">
+                    {% if tx %}
+                    <form method="post" action="{% url 'update_transaction_field' tx.pk %}" class="cell-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="payment_type">
+                        <select name="value" class="cell-select ptype-sel">
+                            <option value="">—</option>
+                            {% for ptype in payment_type_options %}
+                                <option value="{{ ptype }}" {% if tx.payment_type == ptype %}selected{% endif %}>{{ ptype }}</option>
+                            {% endfor %}
+                        </select>
+                    </form>
+                    {% else %}-{% endif %}
+                </td>
+
+                <td class="tx-cell num">
+                    {% if tx %}
+                    <form method="post" action="{% url 'update_transaction_field' tx.pk %}" class="cell-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="exchange_rate_paid">
+                        <input type="text" name="value" value="{{ tx.exchange_rate_paid }}" class="cell-input num-in">
+                    </form>
+                    {% else %}-{% endif %}
+                </td>
+
+                <td class="tx-cell calc-val" data-calc="total_paid_gel">{% if tx %}{{ tx.total_paid_gel }}{% else %}-{% endif %}</td>
+
+                <td class="tx-cell calc-val" data-calc="debt">{% if tx %}{{ tx.debt }}{% else %}-{% endif %}</td>
+
+                <td class="tx-cell num">
+                    {% if tx %}
+                    <form method="post" action="{% url 'update_transaction_field' tx.pk %}" class="cell-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="cost">
+                        <input type="text" name="value" value="{{ tx.cost }}" class="cell-input num-in">
+                    </form>
+                    {% else %}-{% endif %}
+                </td>
+
+                <td class="tx-cell">
+                    {% if tx %}
+                    <form method="post" action="{% url 'update_transaction_field' tx.pk %}" class="cell-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="cost_currency">
+                        <select name="value" class="cell-select">
+                            {% for cur in currency_choices %}
+                                <option value="{{ cur }}" {% if tx.cost_currency == cur %}selected{% endif %}>{{ cur }}</option>
+                            {% endfor %}
+                        </select>
+                    </form>
+                    {% else %}-{% endif %}
+                </td>
+
+                <td class="tx-cell">
+                    {% if tx %}
+                    <form method="post" action="{% url 'update_transaction_field' tx.pk %}" class="cell-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="purchase_type">
+                        <input type="text" name="value" value="{{ tx.purchase_type|default:'' }}" class="cell-input txt">
+                    </form>
+                    {% else %}-{% endif %}
+                </td>
+
+                <td class="tx-cell num">
+                    {% if tx %}
+                    <form method="post" action="{% url 'update_transaction_field' tx.pk %}" class="cell-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="exchange_rate_cost">
+                        <input type="text" name="value" value="{{ tx.exchange_rate_cost }}" class="cell-input num-in">
+                    </form>
+                    {% else %}-{% endif %}
+                </td>
+
+                <td class="tx-cell calc-val" data-calc="total_cost_gel">{% if tx %}{{ tx.total_cost_gel }}{% else %}-{% endif %}</td>
+
+                <td class="tx-cell calc-val" data-calc="profit">{% if tx %}{{ tx.profit }}{% else %}-{% endif %}</td>
+
+                <td class="tx-cell num">
+                    {% if tx %}
+                    <form method="post" action="{% url 'update_transaction_field' tx.pk %}" class="cell-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="bonus">
+                        <input type="text" name="value" value="{{ tx.bonus|default:'' }}" class="cell-input num-in">
+                    </form>
+                    {% else %}-{% endif %}
+                </td>
+
+                <td class="tx-cell">
+                    {% if tx %}
+                    <form method="post" action="{% url 'update_transaction_field' tx.pk %}" class="cell-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="phone">
+                        <input type="text" name="value" value="{{ tx.phone|default:'' }}" class="cell-input txt">
+                    </form>
+                    {% else %}-{% endif %}
+                </td>
+
+                <td class="tx-cell">
+                    {% if tx %}
+                    <form method="post" action="{% url 'update_transaction_field' tx.pk %}" class="cell-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="note">
+                        <input type="text" name="value" value="{{ tx.note|default:'' }}" class="cell-input txt">
+                    </form>
+                    {% else %}-{% endif %}
+                </td>
+
+                <td class="exp-cell">
+                    {% if exp %}
+                    <form method="post" action="{% url 'update_expense_field' exp.pk %}" class="cell-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="office_expense_type">
+                        <input type="text" name="value" value="{{ exp.office_expense_type|default:'' }}" class="cell-input txt">
+                    </form>
+                    {% else %}-{% endif %}
+                </td>
+
+                <td class="exp-cell date-cell">
+                    {% if exp %}
+                    <form method="post" action="{% url 'update_expense_field' exp.pk %}" class="cell-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="date">
+                        <input type="text"
+                               name="value"
+                               value="{{ exp.date|date:'d/m/Y' }}"
+                               placeholder="დდ/თთ/წწწწ"
+                               class="cell-input date-in">
+                    </form>
+                    {% else %}-{% endif %}
+                </td>
+
+                <td class="exp-cell num">
+                    {% if exp %}
+                    <form method="post" action="{% url 'update_expense_field' exp.pk %}" class="cell-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="withdrawn_amount">
+                        <input type="text" name="value" value="{{ exp.withdrawn_amount }}" class="cell-input num-in">
+                    </form>
+                    {% else %}-{% endif %}
+                </td>
+
+                <td class="exp-cell">
+                    {% if exp %}
+                    <form method="post" action="{% url 'update_expense_field' exp.pk %}" class="cell-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="withdrawal_currency">
+                        <select name="value" class="cell-select">
+                            {% for cur in currency_choices %}
+                                <option value="{{ cur }}" {% if exp.withdrawal_currency == cur %}selected{% endif %}>{{ cur }}</option>
+                            {% endfor %}
+                        </select>
+                    </form>
+                    {% else %}-{% endif %}
+                </td>
+
+                <td class="exp-cell num">
+                    {% if exp %}
+                    <form method="post" action="{% url 'update_expense_field' exp.pk %}" class="cell-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="exchange_rate_withdrawal">
+                        <input type="text" name="value" value="{{ exp.exchange_rate_withdrawal }}" class="cell-input num-in">
+                    </form>
+                    {% else %}-{% endif %}
+                </td>
+
+                <td class="exp-cell calc-val" data-calc="withdrawn_amount_gel">{% if exp %}{{ exp.withdrawn_amount_gel }}{% else %}-{% endif %}</td>
+
+                <td class="exp-cell">
+                    {% if exp %}
+                    <form method="post" action="{% url 'update_expense_field' exp.pk %}" class="cell-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="recipient_name">
+                        <input type="text" name="value" value="{{ exp.recipient_name|default:'' }}" class="cell-input txt">
+                    </form>
+                    {% else %}-{% endif %}
+                </td>
+
+                <td class="exp-cell num">
+                    {% if exp %}
+                    <form method="post" action="{% url 'update_expense_field' exp.pk %}" class="cell-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="end_of_day_balance">
+                        <input type="text" name="value" value="{{ exp.end_of_day_balance|default:'' }}" class="cell-input num-in">
+                    </form>
+                    {% else %}-{% endif %}
+                </td>
+
+                <td class="exp-cell">
+                    {% if exp %}
+                    <form method="post" action="{% url 'update_expense_field' exp.pk %}" class="cell-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="balance_currency">
+                        <select name="value" class="cell-select">
+                            {% for cur in currency_choices %}
+                                <option value="{{ cur }}" {% if exp.balance_currency == cur %}selected{% endif %}>{{ cur }}</option>
+                            {% endfor %}
+                        </select>
+                    </form>
+                    {% else %}-{% endif %}
+                </td>
+
+                <td class="exp-cell num">
+                    {% if exp %}
+                    <form method="post" action="{% url 'update_expense_field' exp.pk %}" class="cell-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="month_opening_balance">
+                        <input type="text" name="value" value="{{ exp.month_opening_balance|default:'' }}" class="cell-input num-in">
+                    </form>
+                    {% else %}-{% endif %}
+                </td>
+
+                <td class="exp-cell">
+                    {% if exp %}
+                    <form method="post" action="{% url 'update_expense_field' exp.pk %}" class="cell-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="note">
+                        <input type="text" name="value" value="{{ exp.note|default:'' }}" class="cell-input txt">
+                    </form>
+                    {% else %}-{% endif %}
+                </td>
+            </tr>
+            {% endwith %}
+            {% empty %}
+            <tr><td colspan="31">ჩანაწერები არ მოიძებნა.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    {% if rows.paginator.count > 0 %}
+    <div class="pagination-bar">
+        <div>
+            სტრიქონები: <strong>{{ rows.start_index }}–{{ rows.end_index }}</strong> / {{ rows.paginator.count }}
+        </div>
+        {% if rows.paginator.num_pages > 1 %}
+        <div class="pagination-links">
+            {% if rows.has_previous %}
+                <a href="?{{ qs_prefix }}page={{ rows.previous_page_number }}">← წინა</a>
+            {% endif %}
+            {% for num in page_range %}
+                {% if num == rows.paginator.ELLIPSIS %}
+                    <span>…</span>
+                {% elif num == rows.number %}
+                    <span class="current">{{ num }}</span>
+                {% else %}
+                    <a href="?{{ qs_prefix }}page={{ num }}">{{ num }}</a>
+                {% endif %}
+            {% endfor %}
+            {% if rows.has_next %}
+                <a href="?{{ qs_prefix }}page={{ rows.next_page_number }}">შემდეგი →</a>
+            {% endif %}
+        </div>
+        {% endif %}
+    </div>
+    {% endif %}
+</div>
+
+<div class="mini-cal" id="mini-calendar" role="dialog" aria-label="კალენდარი"></div>
+
+<script>
+(function () {
+    const msgList = document.getElementById("ajax-messages");
+    const calEl = document.getElementById("mini-calendar");
+    const addEmpForm = document.getElementById("add-employee-form");
+    const empFilterGroup = document.getElementById("employee-filter-group");
+
+    const MONTHS_KA = [
+        "იანვარი", "თებერვალი", "მარტი", "აპრილი", "მაისი", "ივნისი",
+        "ივლისი", "აგვისტო", "სექტემბერი", "ოქტომბერი", "ნოემბერი", "დეკემბერი"
+    ];
+    const DOW_KA = ["ორშ", "სამ", "ოთხ", "ხუთ", "პარ", "შაბ", "კვი"];
+
+    let activeDateInput = null;
+    let viewYear = new Date().getFullYear();
+    let viewMonth = new Date().getMonth();
+
+    function showToast(text, isSuccess) {
+        if (!msgList) return;
+        const li = document.createElement("li");
+        li.className = "msg-item " + (isSuccess ? "success" : "error");
+        li.textContent = text;
+        msgList.innerHTML = "";
+        msgList.appendChild(li);
+    }
+
+    function flashControl(ctrl, cls) {
+        ctrl.classList.remove("saved", "err");
+        ctrl.classList.add(cls);
+        setTimeout(() => ctrl.classList.remove(cls), 900);
+    }
+
+    function updateSummaryCards(summary) {
+        if (!summary) return;
+        document.querySelectorAll("[data-summary-key]").forEach((el) => {
+            const key = el.getAttribute("data-summary-key");
+            if (Object.prototype.hasOwnProperty.call(summary, key)) {
+                el.textContent = summary[key];
+            }
+        });
+    }
+
+    function updateRowCalculatedCells(tr, data) {
+        if (!tr || !data) return;
+        tr.querySelectorAll("[data-calc]").forEach((cell) => {
+            const key = cell.getAttribute("data-calc");
+            if (Object.prototype.hasOwnProperty.call(data, key)) {
+                cell.textContent = data[key];
+            }
+        });
+    }
+
+    async function saveForm(form, ctrl) {
+        const formData = new FormData(form);
+        const csrfInput = form.querySelector("input[name='csrfmiddlewaretoken']");
+        const headers = {
+            "X-Requested-With": "XMLHttpRequest",
+            "Accept": "application/json",
+        };
+        if (csrfInput) {
+            headers["X-CSRFToken"] = csrfInput.value;
+        }
+
+        try {
+            const resp = await fetch(form.action, {
+                method: "POST",
+                body: formData,
+                headers: headers,
+                credentials: "same-origin",
+            });
+            const payload = await resp.json();
+
+            if (resp.ok && payload.ok) {
+                flashControl(ctrl, "saved");
+                showToast(payload.message, true);
+                const tr = form.closest("tr");
+                if (payload.tx) {
+                    updateRowCalculatedCells(tr, payload.tx);
+                }
+                if (payload.exp) {
+                    updateRowCalculatedCells(tr, payload.exp);
+                }
+                updateSummaryCards(payload.summary);
+            } else {
+                flashControl(ctrl, "err");
+                showToast(payload.message || "შენახვის შეცდომა.", false);
+            }
+        } catch (err) {
+            flashControl(ctrl, "err");
+            showToast("ქსელის შეცდომა შენახვისას.", false);
+        }
+    }
+
+    if (addEmpForm) {
+        addEmpForm.addEventListener("submit", async function (e) {
+            e.preventDefault();
+            const nameInput = document.getElementById("employee-name-input");
+            const empName = (nameInput ? nameInput.value : "").trim();
+            if (!empName) {
+                showToast("შეიყვანეთ თანამშრომლის სახელი და გვარი.", false);
+                return;
+            }
+
+            const formData = new FormData(addEmpForm);
+            const csrfInput = addEmpForm.querySelector("input[name='csrfmiddlewaretoken']");
+            const headers = {
+                "X-Requested-With": "XMLHttpRequest",
+                "Accept": "application/json",
+            };
+            if (csrfInput) {
+                headers["X-CSRFToken"] = csrfInput.value;
+            }
+
+            try {
+                const resp = await fetch(addEmpForm.action, {
+                    method: "POST",
+                    body: formData,
+                    headers: headers,
+                    credentials: "same-origin",
+                });
+                const payload = await resp.json();
+
+                if (resp.ok && payload.ok) {
+                    showToast(payload.message || "თანამშრომელი დაემატა.", true);
+                    if (nameInput) nameInput.value = "";
+
+                    if (empFilterGroup && payload.employee) {
+                        const exists = Array.from(empFilterGroup.querySelectorAll("a")).some(
+                            (a) => a.textContent.trim() === payload.employee
+                        );
+                        if (!exists) {
+                            const a = document.createElement("a");
+                            a.href = "?employee=" + encodeURIComponent(payload.employee) +
+                                   "&sort={{ current_sort|escapejs }}&per_page={{ per_page|escapejs }}";
+                            a.textContent = payload.employee;
+                            empFilterGroup.appendChild(a);
+                        }
+                    }
+                } else {
+                    showToast(payload.message || "თანამშრომლის დამატება ვერ მოხერხდა.", false);
+                }
+            } catch (err) {
+                showToast("ქსელის შეცდომა თანამშრომლის დამატებისას.", false);
+            }
+        });
+    }
+
+    function pad2(n) {
+        return n < 10 ? "0" + n : String(n);
+    }
+
+    function parseDDMMYYYY(str) {
+        if (!str) return null;
+        const parts = str.trim().split("/");
+        if (parts.length !== 3) return null;
+        const d = parseInt(parts[0], 10);
+        const m = parseInt(parts[1], 10) - 1;
+        const y = parseInt(parts[2], 10);
+        if (!d || m < 0 || m > 11 || !y) return null;
+        const dt = new Date(y, m, d);
+        if (dt.getFullYear() === y && dt.getMonth() === m && dt.getDate() === d) {
+            return dt;
+        }
+        return null;
+    }
+
+    function formatDDMMYYYY(dt) {
+        return pad2(dt.getDate()) + "/" + pad2(dt.getMonth() + 1) + "/" + dt.getFullYear();
+    }
+
+    function renderCalendar() {
+        if (!calEl) return;
+        const selectedDt = activeDateInput ? parseDDMMYYYY(activeDateInput.value) : null;
+        const firstDay = new Date(viewYear, viewMonth, 1);
+        const startOffset = (firstDay.getDay() + 6) % 7;
+        const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
+
+        let html = '<div class="mini-cal-head">' +
+            '<button type="button" class="mini-cal-btn" data-cal-nav="-1">‹</button>' +
+            '<span>' + MONTHS_KA[viewMonth] + ' ' + viewYear + '</span>' +
+            '<button type="button" class="mini-cal-btn" data-cal-nav="1">›</button>' +
+            '</div><div class="mini-cal-grid">';
+
+        for (let i = 0; i < 7; i++) {
+            html += '<div class="mini-cal-dow">' + DOW_KA[i] + '</div>';
+        }
+        for (let i = 0; i < startOffset; i++) {
+            html += '<button type="button" class="mini-cal-day" disabled></button>';
+        }
+        for (let day = 1; day <= daysInMonth; day++) {
+            const isSel = selectedDt &&
+                selectedDt.getFullYear() === viewYear &&
+                selectedDt.getMonth() === viewMonth &&
+                selectedDt.getDate() === day;
+            html += '<button type="button" class="mini-cal-day' + (isSel ? ' selected' : '') + '" data-day="' + day + '">' + day + '</button>';
+        }
+        html += '</div>';
+        calEl.innerHTML = html;
+
+        calEl.querySelectorAll("[data-cal-nav]").forEach((btn) => {
+            btn.addEventListener("click", function (e) {
+                e.stopPropagation();
+                const delta = parseInt(btn.getAttribute("data-cal-nav"), 10);
+                viewMonth += delta;
+                if (viewMonth < 0) {
+                    viewMonth = 11;
+                    viewYear -= 1;
+                } else if (viewMonth > 11) {
+                    viewMonth = 0;
+                    viewYear += 1;
+                }
+                renderCalendar();
+            });
+        });
+
+        calEl.querySelectorAll("[data-day]").forEach((btn) => {
+            btn.addEventListener("click", function (e) {
+                e.stopPropagation();
+                if (!activeDateInput) return;
+                const d = parseInt(btn.getAttribute("data-day"), 10);
+                const chosenStr = formatDDMMYYYY(new Date(viewYear, viewMonth, d));
+                const prevVal = activeDateInput.value;
+                activeDateInput.value = chosenStr;
+                hideCalendar();
+                if (prevVal !== chosenStr) {
+                    const form = activeDateInput.closest("form");
+                    if (form) saveForm(form, activeDateInput);
+                }
+            });
+        });
+    }
+
+    function openCalendarFor(inputEl) {
+        if (!calEl) return;
+        if (activeDateInput === inputEl && calEl.style.display === "block") {
+            return;
+        }
+        activeDateInput = inputEl;
+        const parsed = parseDDMMYYYY(inputEl.value) || new Date();
+        viewYear = parsed.getFullYear();
+        viewMonth = parsed.getMonth();
+        renderCalendar();
+
+        const rect = inputEl.getBoundingClientRect();
+        const calW = 248;
+        const calH = 245;
+        let left = rect.left;
+        if (left + calW > window.innerWidth - 10) {
+            left = Math.max(10, window.innerWidth - calW - 10);
+        }
+        let top = rect.bottom + 4;
+        if (top + calH > window.innerHeight - 10) {
+            top = Math.max(10, rect.top - calH - 4);
+        }
+        calEl.style.left = left + "px";
+        calEl.style.top = top + "px";
+        calEl.style.display = "block";
+    }
+
+    function hideCalendar() {
+        if (calEl) calEl.style.display = "none";
+        activeDateInput = null;
+    }
+
+    document.addEventListener("click", function (e) {
+        if (calEl && calEl.style.display === "block") {
+            if (!calEl.contains(e.target) && !e.target.classList.contains("date-in")) {
+                hideCalendar();
+            }
+        }
+    });
+
+    document.addEventListener("keydown", function (e) {
+        if (e.key === "Escape") {
+            hideCalendar();
+        }
+    });
+
+    document.querySelectorAll(".cell-form").forEach((form) => {
+        const ctrl = form.querySelector("input[name='value'], select[name='value']");
+        if (!ctrl) return;
+
+        if (ctrl.classList.contains("date-in")) {
+            ctrl.addEventListener("click", function (e) {
+                e.stopPropagation();
+                openCalendarFor(ctrl);
+            });
+        }
+
+        ctrl.addEventListener("change", function () {
+            hideCalendar();
+            saveForm(form, ctrl);
+        });
+    });
+})();
+</script>
+{% endblock %}
