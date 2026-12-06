@@ -1,289 +1,415 @@
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
-import json
-from pathlib import Path
-import pandas as pd
-from django.core.management.base import BaseCommand, CommandError
-from django.db import connection, transaction
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+import math
+import re
+import openpyxl
+from django.core.management.base import BaseCommand
+from django.db import transaction
 
-from tourism.models import Currency, OfficeExpense, ServiceTransaction
+from tourism.models import (
+    Cashbox,
+    Currency,
+    Customer,
+    Debt,
+    Employee,
+    Expense,
+    Note,
+    OfficeExpense,
+    OfficeNote,
+    OpeningBalance,
+    PaymentType,
+    Recipient,
+    Service,
+    ServiceTransaction,
+    Withdrawal,
+)
 
-EMPLOYEES = ["ქეთი", "ლუკა", "სალომე", "ხათუნა", "ციცი"]
-INDEX_FILE_PATH = Path(__file__).resolve().parents[2] / "employee_index.json"
+MANAGER_SHEETS = ["ქეთი", "ლუკა", "სალომე", "ხათუნა", "ციცი"]
+FALLBACK_DATE = date(2026, 10, 1)
+
+CURRENCY_MAP = {
+    "GEL": Currency.GEL,
+    "ლ": Currency.GEL,
+    "₾": Currency.GEL,
+    "USD": Currency.USD,
+    "$": Currency.USD,
+    "EUR": Currency.EUR,
+    "€": Currency.EUR,
+    "PLN": Currency.PLN,
+    "HUF": Currency.HUF,
+    "HYF": Currency.HUF,
+    "TRY": Currency.TRY,
+    "DKK": Currency.DKK,
+    "CZK": Currency.CZK,
+    "QAR": Currency.QAR,
+    "SAR": Currency.SAR,
+    "MDL": Currency.MDL,
+    "GBP": Currency.GBP,
+    "GBR": Currency.GBP,
+}
 
 
-def clean_str(val) -> str:
-    if val is None or pd.isna(val):
-        return ""
-    s = str(val).strip()
-    if s.lower() in {"nan", "nat", "none"}:
-        return ""
-    return s
-
-
-def parse_date(val) -> date | None:
-    if val is None or pd.isna(val):
-        return None
+def excel_date_to_number(val) -> Decimal | None:
+    """Excel-ში თარიღად ფორმატირებულ რიცხვებს (1900-xx-xx) აბრუნებს რიცხვად."""
     if isinstance(val, datetime):
-        return val.date()
-    if isinstance(val, date):
-        return val
-    s = clean_str(val)
-    if not s:
-        return None
-    for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%d/%m/%Y", "%m/%d/%Y"):
-        try:
-            return datetime.strptime(s, fmt).date()
-        except ValueError:
-            continue
-    parsed = pd.to_datetime(s, errors="coerce")
-    if pd.isna(parsed):
-        return None
-    return parsed.date()
+        if val.year < 2000:
+            epoch = datetime(1899, 12, 30)
+            days = (val - epoch).days
+            if val < datetime(1900, 3, 1):
+                days -= 1
+            return Decimal(str(days)).quantize(Decimal("0.01"))
+    return None
 
 
-def parse_decimal(val, default: Decimal | None = Decimal("0.00")) -> Decimal | None:
-    if val is None or pd.isna(val):
-        return default
-    if isinstance(val, Decimal):
-        return val
+def parse_currency(val) -> str:
+    if val is None or (isinstance(val, float) and math.isnan(val)):
+        return Currency.GEL
+    raw = str(val).strip()
+    if not raw or raw.lower() in ("nan", "none"):
+        return Currency.GEL
+    return CURRENCY_MAP.get(raw, CURRENCY_MAP.get(raw.upper(), Currency.GEL))
+
+
+def parse_decimal(val, allow_excel_serial: bool = False) -> Decimal | None:
+    if val is None or (isinstance(val, float) and math.isnan(val)):
+        return None
+    if allow_excel_serial and isinstance(val, datetime):
+        return excel_date_to_number(val)
     if isinstance(val, (int, float)):
-        return Decimal(str(val))
-    s = clean_str(val).replace(",", "").replace("₾", "").replace(" ", "")
-    if not s or s == "-":
-        return default
-    try:
-        return Decimal(s)
-    except InvalidOperation:
-        return default
-
-
-def normalize_currency(val, default: str = Currency.GEL) -> str:
-    s = clean_str(val).upper()
-    mapping = {
-        "GEL": Currency.GEL,
-        "ლარი": Currency.GEL,
-        "₾": "GEL",
-        "USD": Currency.USD,
-        "$": "USD",
-        "დოლარი": "USD",
-        "EUR": "EUR",
-        "€": "EUR",
-        "ევრო": "EUR",
-    }
-    return mapping.get(s, default)
-
-
-def _load_employee_index() -> dict[str, dict[str, list[int]]]:
-    base = {emp: {"tx_ids": [], "exp_ids": []} for emp in EMPLOYEES}
-    if not INDEX_FILE_PATH.exists():
-        return base
-    try:
-        data = json.loads(INDEX_FILE_PATH.read_text(encoding="utf-8"))
-        for emp in EMPLOYEES:
-            emp_data = data.get(emp, {})
-            base[emp]["tx_ids"] = list(dict.fromkeys(emp_data.get("tx_ids", [])))
-            base[emp]["exp_ids"] = list(dict.fromkeys(emp_data.get("exp_ids", [])))
-    except Exception:
-        pass
-    return base
-
-
-def _save_employee_index(index_data: dict[str, dict[str, list[int]]]) -> None:
-    INDEX_FILE_PATH.write_text(
-        json.dumps(index_data, ensure_ascii=False, indent=2),
-        encoding="utf-8",
+        return Decimal(str(val)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    s = (
+        str(val)
+        .strip()
+        .replace("₾", "")
+        .replace("ლ", "")
+        .replace(" ", "")
+        .replace(",", ".")
     )
+    if not s or s.lower() in ("nan", "none", "-"):
+        return None
+    try:
+        return Decimal(s).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        return None
+
+
+def parse_str(val) -> str | None:
+    if val is None or (isinstance(val, float) and math.isnan(val)):
+        return None
+    s = str(val).strip()
+    return s if s and s.lower() not in ("nan", "none") else None
+
+
+def parse_date(val, default: date | None = None) -> date | None:
+    if val is None or (isinstance(val, float) and math.isnan(val)):
+        return default
+    if isinstance(val, datetime):
+        return val.date() if val.year >= 2000 else default
+    if isinstance(val, date):
+        return val if val.year >= 2000 else default
+    s = str(val).strip()
+    # მაგ. '19,10.26' ან '20,10,,2026'
+    nums = re.findall(r"\d+", s)
+    if len(nums) >= 3:
+        d, m, y = int(nums[0]), int(nums[1]), int(nums[2])
+        if y < 100:
+            y += 2000
+        try:
+            if y >= 2000:
+                return date(y, m, d)
+        except ValueError:
+            pass
+    return default
+
+
+def calc_rate(orig_amt: Decimal | None, gel_amt: Decimal | None, currency: str) -> Decimal:
+    if currency == Currency.GEL:
+        return Decimal("1.0000")
+    if orig_amt and orig_amt != 0 and gel_amt is not None:
+        return (gel_amt / orig_amt).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+    return Decimal("1.0000")
 
 
 class Command(BaseCommand):
-    help = "Import ServiceTransaction and OfficeExpense records from Excel and map employee IDs."
+    help = "Import data from ჯამები 202610.xlsx into Django database"
 
     def add_arguments(self, parser):
-        parser.add_argument("excel_path", type=str, help="Path to Excel file (e.g. ჯამები 202610.xlsx)")
+        parser.add_argument("excel_path", type=str, help="Path to .xlsx file")
         parser.add_argument(
-            "--dry-run",
+            "--clear",
             action="store_true",
-            help="Validate and count rows without saving to database",
-        )
-        parser.add_argument(
-            "--reset",
-            action="store_true",
-            help="Delete existing records and reset AUTO_INCREMENT to 1 before import",
+            help="Clear existing imported data before importing",
         )
 
+    @transaction.atomic
     def handle(self, *args, **options):
-        excel_path = Path(options["excel_path"])
-        dry_run = options["dry_run"]
-        reset_db = options["reset"]
+        excel_path = options["excel_path"]
+        wb = openpyxl.load_workbook(excel_path, data_only=True)
 
-        if not excel_path.exists():
-            raise CommandError(f"ფაილი ვერ მოიძებნა: {excel_path}")
+        if options["clear"]:
+            ServiceTransaction.objects.all().delete()
+            Expense.objects.all().delete()
+            Debt.objects.all().delete()
+            Note.objects.all().delete()
+            OfficeExpense.objects.all().delete()
+            Withdrawal.objects.all().delete()
+            Recipient.objects.all().delete()
+            Cashbox.objects.all().delete()
+            OfficeNote.objects.all().delete()
+            OpeningBalance.objects.all().delete()
+            Customer.objects.all().delete()
+            self.stdout.write(self.style.WARNING("Cleared existing records."))
 
-        excel_file = pd.ExcelFile(excel_path)
-        sheets_to_read = [s for s in EMPLOYEES if s in excel_file.sheet_names]
-        if not sheets_to_read:
-            sheets_to_read = excel_file.sheet_names
+        tx_count = 0
+        exp_count = 0
+        office_count = 0
 
-        tx_created = 0
-        exp_created = 0
-        skipped_rows = 0
+        for sheet_name in MANAGER_SHEETS:
+            if sheet_name not in wb.sheetnames:
+                self.stdout.write(self.style.WARNING(f"Sheet '{sheet_name}' not found."))
+                continue
 
-        emp_index = (
-            {emp: {"tx_ids": [], "exp_ids": []} for emp in EMPLOYEES}
-            if reset_db
-            else _load_employee_index()
-        )
+            ws = wb[sheet_name]
+            employee, _ = Employee.objects.get_or_create(
+                name=sheet_name, defaults={"is_active": True}
+            )
+            sys_customer = self._get_or_create_system_customer(employee)
 
-        with transaction.atomic():
-            if reset_db and not dry_run:
-                ServiceTransaction.objects.all().delete()
-                OfficeExpense.objects.all().delete()
-                with connection.cursor() as cursor:
-                    cursor.execute(
-                        f"ALTER TABLE {ServiceTransaction._meta.db_table} AUTO_INCREMENT = 1;"
+            # სალაროს ბლოკის საწყისი სვეტის დადგენა (ციცისთან 1 სვეტით მარცხნივაა)
+            header_19 = parse_str(ws.cell(1, 19).value) or ""
+            has_office_exp_col = "საოფისე" in header_19
+            cash_start_col = 20 if has_office_exp_col else 19
+            opening_col = cash_start_col + 7
+
+            # საწყისი ნაშთი
+            self._import_opening_balance(ws, opening_col, sys_customer)
+
+            cashboxes = {}
+            for cur in (Currency.GEL, Currency.EUR, Currency.USD):
+                cb, _ = Cashbox.objects.get_or_create(
+                    customer=sys_customer,
+                    name=f"{sheet_name} - {cur}",
+                    currency=cur,
+                    defaults={"balance": Decimal("0.00")},
+                )
+                cashboxes[cur] = cb
+
+            current_tx_date = FALLBACK_DATE
+            current_customer = None
+            current_cash_date = FALLBACK_DATE
+
+            for r in range(2, ws.max_row + 1):
+                # --- მარცხენა ბლოკი: კლიენტები და ტრანზაქციები (სვეტები 1..16) ---
+                row_date = parse_date(ws.cell(r, 1).value, default=None)
+                if row_date:
+                    current_tx_date = row_date
+
+                client_name = parse_str(ws.cell(r, 2).value)
+                service_name = parse_str(ws.cell(r, 3).value)
+                full_price = parse_decimal(ws.cell(r, 4).value)
+                paid_amount = parse_decimal(ws.cell(r, 5).value)
+                paid_currency = parse_currency(ws.cell(r, 6).value)
+                payment_type_name = parse_str(ws.cell(r, 7).value)
+                total_paid_gel = parse_decimal(ws.cell(r, 8).value)
+                debt_amount = parse_decimal(ws.cell(r, 9).value)
+                cost_amount = parse_decimal(ws.cell(r, 10).value)
+                cost_currency = parse_currency(ws.cell(r, 11).value)
+                purchase_type = parse_str(ws.cell(r, 12).value)
+                total_cost_gel = parse_decimal(ws.cell(r, 13).value)
+                note_text = parse_str(ws.cell(r, 16).value)
+
+                has_tx_row = any(
+                    v is not None
+                    for v in [
+                        client_name,
+                        service_name,
+                        full_price,
+                        paid_amount,
+                        total_paid_gel,
+                        cost_amount,
+                        total_cost_gel,
+                        note_text,
+                    ]
+                )
+
+                if has_tx_row:
+                    service_obj = None
+                    if service_name:
+                        service_obj, _ = Service.objects.get_or_create(
+                            name=service_name,
+                            defaults={
+                                "total_price": full_price or Decimal("0.00"),
+                                "currency": Currency.GEL,
+                            },
+                        )
+
+                    if client_name:
+                        current_customer, _ = Customer.objects.get_or_create(
+                            name=client_name,
+                            employee=employee,
+                            defaults={
+                                "service": service_obj,
+                                "total_paid": Decimal("0.00"),
+                            },
+                        )
+                        if service_obj and current_customer.service is None:
+                            current_customer.service = service_obj
+                            current_customer.save(update_fields=["service"])
+                    elif current_customer is None:
+                        current_customer = sys_customer
+
+                    payment_type_obj = None
+                    if payment_type_name:
+                        payment_type_obj, _ = PaymentType.objects.get_or_create(
+                            customer=current_customer,
+                            name=payment_type_name,
+                        )
+
+                    eff_paid = paid_amount if paid_amount is not None else (total_paid_gel or Decimal("0.00"))
+                    eff_cost = cost_amount if cost_amount is not None else (total_cost_gel or Decimal("0.00"))
+
+                    rate_paid = calc_rate(eff_paid, total_paid_gel, paid_currency)
+                    rate_cost = calc_rate(eff_cost, total_cost_gel, cost_currency)
+
+                    # ვქმნით ტრანზაქციას თუ გადახდა, ხარჯი ან სერვისი არსებობს
+                    if any(
+                        v is not None and v != Decimal("0.00")
+                        for v in [eff_paid, total_paid_gel, eff_cost, total_cost_gel]
+                    ) or service_obj is not None:
+                        ServiceTransaction.objects.create(
+                            customer=current_customer,
+                            service=service_obj or current_customer.service,
+                            payment_type=payment_type_obj,
+                            paid_amount=eff_paid,
+                            payment_currency=paid_currency,
+                            exchange_rate_paid=rate_paid,
+                            cost=eff_cost,
+                            cost_currency=cost_currency,
+                            exchange_rate_cost=rate_cost,
+                            date=current_tx_date,
+                        )
+                        tx_count += 1
+
+                    if total_paid_gel and total_paid_gel != Decimal("0.00"):
+                        current_customer.total_paid += total_paid_gel
+                        current_customer.save(update_fields=["total_paid"])
+
+                    if debt_amount and debt_amount != Decimal("0.00"):
+                        Debt.objects.create(
+                            customer=current_customer,
+                            amount=debt_amount,
+                            currency=Currency.GEL,
+                        )
+
+                    if total_cost_gel and total_cost_gel != Decimal("0.00"):
+                        Expense.objects.create(
+                            customer=current_customer,
+                            description=purchase_type or service_name or "ხარჯი",
+                            amount=total_cost_gel,
+                            currency=Currency.GEL,
+                            date=current_tx_date,
+                        )
+                        exp_count += 1
+
+                    if note_text:
+                        Note.objects.create(
+                            customer=current_customer,
+                            content=note_text,
+                        )
+
+                # --- მარჯვენა ბლოკი: საოფისე ხარჯი და სალარო ---
+                c_date = parse_date(ws.cell(r, cash_start_col).value, default=None)
+                if c_date:
+                    current_cash_date = c_date
+
+                if has_office_exp_col:
+                    raw_office = ws.cell(r, 19).value
+                    office_note_desc = parse_str(ws.cell(r, cash_start_col + 6).value)
+                    office_amt = parse_decimal(raw_office, allow_excel_serial=True)
+                    if office_amt is not None and office_amt != Decimal("0.00"):
+                        OfficeExpense.objects.create(
+                            customer=sys_customer,
+                            amount=office_amt,
+                            currency=Currency.GEL,
+                            exchange_rate=Decimal("1.0000"),
+                            description=office_note_desc or "საოფისე ხარჯი",
+                            date=current_cash_date,
+                        )
+                        office_count += 1
+                    elif isinstance(raw_office, str) and raw_office.strip():
+                        # მაგ. '18,5₾ გადამყვანი'
+                        m = re.search(r"(\d+(?:[.,]\d+)?)", raw_office)
+                        amt = Decimal(m.group(1).replace(",", ".")) if m else Decimal("0.00")
+                        OfficeExpense.objects.create(
+                            customer=sys_customer,
+                            amount=amt,
+                            currency=Currency.GEL,
+                            exchange_rate=Decimal("1.0000"),
+                            description=raw_office.strip(),
+                            date=current_cash_date,
+                        )
+                        office_count += 1
+
+                wdr_amt = parse_decimal(ws.cell(r, cash_start_col + 1).value, allow_excel_serial=True)
+                wdr_curr = parse_currency(ws.cell(r, cash_start_col + 2).value)
+                recipient_name = parse_str(ws.cell(r, cash_start_col + 3).value)
+                eod_balance = parse_decimal(ws.cell(r, cash_start_col + 4).value)
+                eod_curr = parse_currency(ws.cell(r, cash_start_col + 5).value)
+                cash_note = parse_str(ws.cell(r, cash_start_col + 6).value)
+
+                if wdr_amt is not None and wdr_amt > Decimal("0.00"):
+                    Withdrawal.objects.create(
+                        customer=sys_customer,
+                        amount=wdr_amt,
+                        currency=wdr_curr,
+                        exchange_rate=Decimal("1.0000"),
+                        date=current_cash_date,
                     )
-                    cursor.execute(
-                        f"ALTER TABLE {OfficeExpense._meta.db_table} AUTO_INCREMENT = 1;"
+                    office_count += 1
+
+                if recipient_name:
+                    Recipient.objects.get_or_create(
+                        customer=sys_customer,
+                        name=recipient_name,
                     )
 
-            for sheet_name in sheets_to_read:
-                df = pd.read_excel(excel_path, sheet_name=sheet_name)
-                if df.empty:
-                    continue
+                if eod_balance is not None and eod_curr in cashboxes:
+                    cb = cashboxes[eod_curr]
+                    cb.balance = eod_balance
+                    cb.save(update_fields=["balance"])
 
-                emp_key = sheet_name if sheet_name in EMPLOYEES else None
-
-                for _, row in df.iterrows():
-                    has_any_tx_or_exp = False
-
-                    # 1. ServiceTransaction
-                    tx_date = parse_date(row.get("თარიღი"))
-                    full_name = clean_str(row.get("სახელი გვარი"))
-                    service = clean_str(row.get("სერვისი"))
-                    total_price_gel = parse_decimal(
-                        row.get("სრული ღირებულება ლარი"), Decimal("0.00")
-                    )
-                    paid_amount = parse_decimal(
-                        row.get("გადახდილი თანხა"), Decimal("0.00")
-                    )
-                    payment_currency = normalize_currency(
-                        row.get("ვალუტა"), Currency.GEL
-                    )
-                    payment_type = clean_str(row.get("გადახდის ტიპი")) or None
-                    exchange_rate_paid = parse_decimal(
-                        row.get("გადახდის კურსი (ლარში)"), Decimal("1.0000")
+                if cash_note:
+                    OfficeNote.objects.create(
+                        customer=sys_customer,
+                        content=cash_note,
                     )
 
-                    cost = parse_decimal(row.get("ხარჯი"), Decimal("0.00"))
-                    cost_currency = normalize_currency(
-                        row.get("ხარჯის ვალუტა") or row.get("ვალუტა.1"), Currency.GEL
-                    )
-                    purchase_type = clean_str(row.get("ყიდვის ტიპი")) or None
-                    exchange_rate_cost = parse_decimal(
-                        row.get("ხარჯის კურსი (ლარში)"), Decimal("1.0000")
-                    )
-
-                    bonus = parse_decimal(row.get("ბონუსი"), None)
-                    phone = clean_str(row.get("ტელ") or row.get("ტელეფონი")) or None
-                    raw_note = clean_str(row.get("შენიშვნა")) or None
-
-                    has_tx_data = bool(
-                        full_name
-                        or service
-                        or (total_price_gel and total_price_gel != 0)
-                        or (paid_amount and paid_amount != 0)
-                        or (cost and cost != 0)
-                    )
-
-                    if tx_date and has_tx_data:
-                        has_any_tx_or_exp = True
-                        if not dry_run:
-                            tx_obj = ServiceTransaction.objects.create(
-                                date=tx_date,
-                                full_name=full_name,
-                                service=service,
-                                total_price_gel=total_price_gel,
-                                paid_amount=paid_amount,
-                                payment_currency=payment_currency,
-                                payment_type=payment_type,
-                                exchange_rate_paid=exchange_rate_paid,
-                                cost=cost,
-                                cost_currency=cost_currency,
-                                purchase_type=purchase_type,
-                                exchange_rate_cost=exchange_rate_cost,
-                                bonus=bonus,
-                                phone=phone,
-                                note=raw_note,
-                            )
-                            if emp_key:
-                                emp_index[emp_key]["tx_ids"].append(tx_obj.pk)
-                        tx_created += 1
-
-                    # 2. OfficeExpense
-                    exp_date = parse_date(row.get("თარიღი.1")) or tx_date
-                    office_expense_type = clean_str(row.get("საოფისე ხარჯი")) or None
-                    withdrawn_amount = parse_decimal(
-                        row.get("გატანილი თანხა"), Decimal("0.00")
-                    )
-                    withdrawal_currency = normalize_currency(
-                        row.get("ვალუტა.2"), Currency.GEL
-                    )
-                    exchange_rate_withdrawal = parse_decimal(
-                        row.get("გატანის კურსი (ლარში)"), Decimal("1.0000")
-                    )
-                    recipient_name = clean_str(row.get("მიმღების დასახელება")) or None
-                    end_of_day_balance = parse_decimal(
-                        row.get("სალაროს ნაშთი დღის ბოლოს"), None
-                    )
-                    balance_currency = normalize_currency(
-                        row.get("ვალუტა.3"), Currency.GEL
-                    )
-                    month_opening_balance = parse_decimal(
-                        row.get("თვის საწყისი ნაშთი"), None
-                    )
-                    raw_exp_note = clean_str(row.get("შენიშვნა.1")) or None
-
-                    has_exp_data = bool(
-                        office_expense_type
-                        or recipient_name
-                        or raw_exp_note
-                        or (withdrawn_amount and withdrawn_amount != 0)
-                        or (end_of_day_balance is not None)
-                        or (month_opening_balance is not None)
-                    )
-
-                    if exp_date and has_exp_data:
-                        has_any_tx_or_exp = True
-                        if not dry_run:
-                            exp_obj = OfficeExpense.objects.create(
-                                office_expense_type=office_expense_type,
-                                date=exp_date,
-                                withdrawn_amount=withdrawn_amount,
-                                withdrawal_currency=withdrawal_currency,
-                                exchange_rate_withdrawal=exchange_rate_withdrawal,
-                                recipient_name=recipient_name,
-                                end_of_day_balance=end_of_day_balance,
-                                balance_currency=balance_currency,
-                                month_opening_balance=month_opening_balance,
-                                note=raw_exp_note,
-                            )
-                            if emp_key:
-                                emp_index[emp_key]["exp_ids"].append(exp_obj.pk)
-                        exp_created += 1
-
-                    if not has_any_tx_or_exp:
-                        skipped_rows += 1
-
-            if dry_run:
-                transaction.set_rollback(True)
-            else:
-                _save_employee_index(emp_index)
-
-        mode_label = "[DRY-RUN] " if dry_run else ""
         self.stdout.write(
             self.style.SUCCESS(
-                f"{mode_label}იმპორტი დასრულდა: ServiceTransaction={tx_created}, "
-                f"OfficeExpense={exp_created}, გამოტოვებული ცარიელი სტრიქონები={skipped_rows}."
+                f"იმპორტი დასრულდა! დაემატა: {tx_count} ტრანზაქცია, {exp_count} ხარჯი, {office_count} საოფისე/გატანის ჩანაწერი."
             )
         )
+
+    def _get_or_create_system_customer(self, employee: Employee) -> Customer:
+        cust, _ = Customer.objects.get_or_create(
+            name=f"ოფისი / სალარო ({employee.name})",
+            employee=employee,
+            defaults={"total_paid": Decimal("0.00")},
+        )
+        return cust
+
+    def _import_opening_balance(self, ws, col_idx: int, sys_customer: Customer):
+        header_val = str(ws.cell(1, col_idx).value or "")
+        cell_val = parse_decimal(ws.cell(2, col_idx).value)
+        if cell_val is not None:
+            amt = cell_val
+        else:
+            m = re.search(r"(-?\d+(?:[.,]\d+)?)", header_val)
+            amt = Decimal(m.group(1).replace(",", ".")) if m else None
+
+        if amt is not None:
+            OpeningBalance.objects.get_or_create(
+                customer=sys_customer,
+                date=FALLBACK_DATE,
+                defaults={"amount": amt, "currency": Currency.GEL},
+            )

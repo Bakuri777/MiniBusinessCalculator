@@ -1,421 +1,633 @@
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
-import json
-from pathlib import Path
-from django.contrib import messages
+from urllib.parse import urlencode
+
 from django.core.paginator import Paginator
+from django.db.models import Case, DecimalField, F, Sum, Value, When
+from django.db.models.functions import Coalesce
 from django.http import JsonResponse
-from django.shortcuts import get_object_or_404, redirect, render
-from django.urls import reverse
-from django.utils.http import url_has_allowed_host_and_scheme
+from django.shortcuts import get_object_or_404, render
 from django.views.decorators.http import require_POST
 
-from .models import Currency, OfficeExpense, ServiceTransaction
+from .models import (
+    Currency,
+    Employee,
+    Expense,
+    Note,
+    OfficeNote,
+    PaymentType,
+    Service,
+    ServiceTransaction,
+    Withdrawal,
+)
 
-EMPLOYEES = ["ქეთი", "ლუკა", "სალომე", "ხათუნა", "ციცი"]
-ALLOWED_PER_PAGE = {10, 25, 50, 100}
-INDEX_FILE_PATH = Path(__file__).resolve().parent / "employee_index.json"
+ALLOWED_PER_PAGE = [10, 15, "all"]
 
-SERVICE_CHOICES = [
-    "ავიაბილეთი",
-    "სასტუმრო",
-    "ტრანსფერი",
-    "დაზღვევა",
-    "ტური",
-    "სავიზო",
-    "სხვა",
-]
+SORT_MAP = {
+    "id": "id",
+    "-id": "-id",
+    "date": "date",
+    "-date": "-date",
+}
 
-PAYMENT_TYPE_CHOICES = [
-    "ნაღდი",
-    "გადარიცხვა",
-    "ტერმინალი",
-    "ონლაინ",
-]
-
-CURRENCY_CHOICES = [Currency.GEL, Currency.USD, Currency.EUR]
+DEC_FIELD = DecimalField(max_digits=14, decimal_places=2)
+RATE_FIELD = DecimalField(max_digits=14, decimal_places=6)
+ZERO_DEC = Value(Decimal("0.00"), output_field=DEC_FIELD)
+ONE_DEC = Value(Decimal("1.00"), output_field=DEC_FIELD)
 
 
-def _parse_decimal(raw_val: str | None, default: Decimal | None = Decimal("0.00")) -> Decimal | None:
-    if raw_val is None:
-        return default
-    s = str(raw_val).strip().replace(",", "").replace("₾", "").replace(" ", "")
-    if s == "" or s == "-":
-        return default
+def _gel_expr_with_rate(amount_field: str, currency_field: str, rate_field: str):
+    amt = Coalesce(F(amount_field), ZERO_DEC, output_field=DEC_FIELD)
+    rate = Case(
+        When(**{currency_field: Currency.GEL}, then=ONE_DEC),
+        default=Coalesce(F(rate_field), ONE_DEC, output_field=RATE_FIELD),
+        output_field=RATE_FIELD,
+    )
+    return Case(
+        When(**{currency_field: Currency.GEL}, then=amt),
+        default=amt * rate,
+        output_field=DEC_FIELD,
+    )
+
+
+def _amount_only_expr(amount_field: str):
+    return Coalesce(F(amount_field), ZERO_DEC, output_field=DEC_FIELD)
+
+
+PAID_GEL_EXPR = _gel_expr_with_rate("paid_amount", "payment_currency", "exchange_rate_paid")
+COST_GEL_EXPR = _gel_expr_with_rate("cost", "cost_currency", "exchange_rate_cost")
+EXPENSE_GEL_EXPR = _amount_only_expr("amount")
+WITHDRAWAL_GEL_EXPR = _gel_expr_with_rate("amount", "currency", "exchange_rate")
+
+
+def _apply_employee_filter(queryset, employee_id_str: str, employee_name: str):
+    if employee_id_str and employee_id_str.isdigit():
+        return queryset.filter(customer__employee_id=int(employee_id_str))
+    if employee_name:
+        return queryset.filter(customer__employee__name=employee_name)
+    return queryset
+
+
+def _apply_date_filter(queryset, year=None, month=None):
+    if year:
+        queryset = queryset.filter(date__year=int(year))
+    if month:
+        queryset = queryset.filter(date__month=int(month))
+    return queryset
+
+
+def _fmt_money(val) -> str:
+    if val is None:
+        return "0.00"
+    if isinstance(val, Decimal):
+        return f"{val:.2f}"
+    return f"{Decimal(str(val)):.2f}"
+
+
+def _parse_per_page(raw_val: str | None):
+    cleaned = (raw_val or "10").strip().lower()
+    if cleaned == "all":
+        return "all"
     try:
-        return Decimal(s)
-    except InvalidOperation:
-        return None
-
-
-def _parse_date(raw_val: str | None):
-    if not raw_val:
-        return None
-    s = str(raw_val).strip()
-    for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%d/%m/%Y"):
-        try:
-            return datetime.strptime(s, fmt).date()
-        except ValueError:
-            continue
-    return None
-
-
-def _get_employee_ids(employee: str) -> tuple[list[int], list[int]]:
-    if not employee or not INDEX_FILE_PATH.exists():
-        return [], []
-    try:
-        data = json.loads(INDEX_FILE_PATH.read_text(encoding="utf-8"))
-        emp_data = data.get(employee, {})
-        return emp_data.get("tx_ids", []), emp_data.get("exp_ids", [])
-    except Exception:
-        return [], []
-
-
-def _parse_per_page(raw_val: str, default: int = 25) -> int:
-    try:
-        val = int(raw_val)
-        return val if val in ALLOWED_PER_PAGE else default
+        num = int(cleaned)
     except (TypeError, ValueError):
-        return default
+        return 10
+    return num if num in (10, 15) else 10
 
 
-def _compute_summary(transactions, expenses, total_rows: int = 0) -> dict[str, str]:
-    total_price_gel = sum((tx.total_price_gel for tx in transactions), Decimal("0.00"))
-    total_paid_gel = sum((tx.total_paid_gel for tx in transactions), Decimal("0.00"))
-    total_debt_gel = sum((tx.debt for tx in transactions), Decimal("0.00"))
-    total_cost_gel = sum((tx.total_cost_gel for tx in transactions), Decimal("0.00"))
-    total_bonus_gel = sum((tx.bonus or Decimal("0.00") for tx in transactions), Decimal("0.00"))
-    total_profit_gel = sum((tx.profit for tx in transactions), Decimal("0.00"))
-    total_withdrawn_gel = sum((exp.withdrawn_amount_gel for exp in expenses), Decimal("0.00"))
-    net_profit_after_office_gel = total_profit_gel - total_withdrawn_gel
-
-    return {
-        "total_rows": str(total_rows),
-        "transactions_count": str(len(transactions)),
-        "expenses_count": str(len(expenses)),
-        "total_price_gel": str(total_price_gel),
-        "total_paid_gel": str(total_paid_gel),
-        "total_debt_gel": str(total_debt_gel),
-        "total_cost_gel": str(total_cost_gel),
-        "total_bonus_gel": str(total_bonus_gel),
-        "total_profit_gel": str(total_profit_gel),
-        "total_withdrawn_gel": str(total_withdrawn_gel),
-        "net_profit_after_office_gel": str(net_profit_after_office_gel),
-    }
+def _unique_by_name(queryset):
+    seen = set()
+    result = []
+    for obj in queryset.order_by("name", "id"):
+        clean = (obj.name or "").strip()
+        if clean and clean not in seen:
+            seen.add(clean)
+            result.append(obj)
+    return result
 
 
-def _build_side_by_side_rows(transactions, expenses, order_field: str):
-    reverse = order_field.startswith("-")
-    key_name = order_field.lstrip("-")
+def _note_text(note_obj) -> str:
+    if not note_obj:
+        return ""
+    for attr in ("text", "content", "note", "body"):
+        val = getattr(note_obj, attr, None)
+        if val:
+            return str(val).strip()
+    return str(note_obj).strip()
 
-    tx_sorted = sorted(
-        transactions,
-        key=lambda x: (x.date if key_name == "date" else x.id, x.id),
-        reverse=reverse,
-    )
-    exp_sorted = sorted(
-        expenses,
-        key=lambda x: (x.date if key_name == "date" else x.id, x.id),
-        reverse=reverse,
-    )
 
-    max_len = max(len(tx_sorted), len(exp_sorted))
+def _build_notes_by_customer(notes_queryset) -> dict:
+    grouped = {}
+    for n in notes_queryset:
+        if n.customer_id:
+            txt = _note_text(n)
+            if txt:
+                grouped.setdefault(n.customer_id, []).append(txt)
+    return grouped
+
+
+def _build_combined_rows(tx_list: list, exp_list: list, notes_by_customer: dict) -> list:
+    max_len = max(len(tx_list), len(exp_list))
     rows = []
-    for idx in range(max_len):
-        tx = tx_sorted[idx] if idx < len(tx_sorted) else None
-        exp = exp_sorted[idx] if idx < len(exp_sorted) else None
-        rows.append({"tx": tx, "exp": exp})
+    for i in range(max_len):
+        tx_item = tx_list[i] if i < len(tx_list) else None
+        exp_item = exp_list[i] if i < len(exp_list) else None
+
+        note_text = ""
+        if tx_item and tx_item.customer_id and tx_item.customer_id in notes_by_customer:
+            cust_notes = notes_by_customer[tx_item.customer_id]
+            if cust_notes:
+                note_text = cust_notes[0]
+        elif exp_item and exp_item.customer_id and exp_item.customer_id in notes_by_customer:
+            cust_notes = notes_by_customer[exp_item.customer_id]
+            if cust_notes:
+                note_text = cust_notes[0]
+        elif exp_item:
+            note_text = getattr(exp_item, "note", "") or ""
+
+        rows.append(
+            {
+                "tx": tx_item,
+                "exp": exp_item,
+                "note_text": note_text,
+            }
+        )
     return rows
 
 
-def _get_service_options(transactions) -> list[str]:
-    options = list(SERVICE_CHOICES)
-    seen = set(options)
-    for tx in transactions:
-        val = (tx.service or "").strip()
-        if val and val not in seen:
-            seen.add(val)
-            options.append(val)
-    return options
+def _build_query_string(
+    selected_employee_id_str: str,
+    selected_employee: str,
+    sort_key: str,
+    per_page,
+    extra_params: dict | None = None,
+) -> str:
+    params = {}
+    if selected_employee_id_str:
+        params["employee_id"] = selected_employee_id_str
+    elif selected_employee:
+        params["employee"] = selected_employee
+    params["sort"] = sort_key if sort_key in SORT_MAP else "-id"
+    params["per_page"] = per_page
+    if extra_params:
+        for k, v in extra_params.items():
+            if v is not None and v != "":
+                params[k] = v
+    return urlencode(params)
 
 
-def _get_payment_type_options(transactions) -> list[str]:
-    options = list(PAYMENT_TYPE_CHOICES)
-    seen = set(options)
-    for tx in transactions:
-        val = (tx.payment_type or "").strip()
-        if val and val not in seen:
-            seen.add(val)
-            options.append(val)
-    return options
-
-
-def _is_ajax(request) -> bool:
-    return (
-        request.headers.get("X-Requested-With") == "XMLHttpRequest"
-        or "application/json" in request.headers.get("Accept", "")
+def _build_filtered_summary(
+    employee_id: str = "",
+    employee_name: str = "",
+    year=None,
+    month=None,
+) -> dict:
+    tx_qs = _apply_date_filter(
+        _apply_employee_filter(ServiceTransaction.objects.all(), employee_id, employee_name),
+        year=year,
+        month=month,
+    )
+    exp_qs = _apply_date_filter(
+        _apply_employee_filter(Expense.objects.all(), employee_id, employee_name),
+        year=year,
+        month=month,
+    )
+    wdr_qs = _apply_date_filter(
+        _apply_employee_filter(Withdrawal.objects.all(), employee_id, employee_name),
+        year=year,
+        month=month,
     )
 
+    tx_agg = tx_qs.aggregate(
+        income=Coalesce(Sum(PAID_GEL_EXPR), ZERO_DEC, output_field=DEC_FIELD),
+        cost=Coalesce(Sum(COST_GEL_EXPR), ZERO_DEC, output_field=DEC_FIELD),
+    )
+    exp_agg = exp_qs.aggregate(
+        expenses=Coalesce(Sum(EXPENSE_GEL_EXPR), ZERO_DEC, output_field=DEC_FIELD),
+    )
+    wdr_agg = wdr_qs.aggregate(
+        withdrawn=Coalesce(Sum(WITHDRAWAL_GEL_EXPR), ZERO_DEC, output_field=DEC_FIELD),
+    )
 
-def _redirect_back(request):
-    next_url = request.POST.get("next", "")
-    if next_url and url_has_allowed_host_and_scheme(
-        url=next_url,
-        allowed_hosts={request.get_host()},
-        require_https=request.is_secure(),
-    ):
-        return redirect(next_url)
-    return redirect(reverse("accounting_overview"))
+    income = tx_agg["income"] or Decimal("0.00")
+    cost = tx_agg["cost"] or Decimal("0.00")
+    expenses = exp_agg["expenses"] or Decimal("0.00")
+    withdrawn = wdr_agg["withdrawn"] or Decimal("0.00")
+
+    diff = income - cost
+    net_profit = diff - expenses
+
+    return {
+        "income": _fmt_money(income),
+        "cost": _fmt_money(cost),
+        "diff": _fmt_money(diff),
+        "expenses": _fmt_money(expenses),
+        "net_profit": _fmt_money(net_profit),
+        "withdrawn": _fmt_money(withdrawn),
+        "transactions_count": tx_qs.count(),
+        "expenses_count": exp_qs.count(),
+    }
+
+
+def _build_employee_sections(
+    request,
+    employees_list,
+    selected_employee_id_str: str,
+    selected_employee: str,
+    order_field: str,
+    sort_key: str,
+    per_page,
+    year=None,
+    month=None,
+) -> list:
+    if selected_employee_id_str and selected_employee_id_str.isdigit():
+        target_employees = [
+            e for e in employees_list if str(e.pk) == selected_employee_id_str
+        ]
+    elif selected_employee:
+        target_employees = [
+            e for e in employees_list if e.name == selected_employee
+        ]
+    else:
+        target_employees = list(employees_list)
+
+    current_emp_pages = {}
+    for emp in target_employees:
+        param_name = f"e_page_{emp.pk}"
+        try:
+            p = int(request.GET.get(param_name) or 1)
+        except (TypeError, ValueError):
+            p = 1
+        current_emp_pages[param_name] = max(1, p)
+
+    sections = []
+    for emp in target_employees:
+        emp_id_str = str(emp.pk)
+        emp_summary = _build_filtered_summary(
+            employee_id=emp_id_str,
+            employee_name="",
+            year=year,
+            month=month,
+        )
+
+        emp_tx = list(
+            _apply_date_filter(
+                _apply_employee_filter(
+                    ServiceTransaction.objects.select_related(
+                        "customer",
+                        "customer__employee",
+                        "service",
+                        "payment_type",
+                    ).annotate(
+                        paid_amount_gel=PAID_GEL_EXPR,
+                        cost_gel=COST_GEL_EXPR,
+                    ),
+                    emp_id_str,
+                    "",
+                ),
+                year=year,
+                month=month,
+            ).order_by(order_field, "id")
+        )
+
+        emp_exp = list(
+            _apply_date_filter(
+                _apply_employee_filter(
+                    Expense.objects.select_related(
+                        "customer",
+                        "customer__employee",
+                    ).annotate(
+                        amount_gel=EXPENSE_GEL_EXPR,
+                    ),
+                    emp_id_str,
+                    "",
+                ),
+                year=year,
+                month=month,
+            ).order_by(order_field, "id")
+        )
+
+        emp_notes = list(
+            _apply_employee_filter(
+                Note.objects.select_related("customer", "customer__employee"),
+                emp_id_str,
+                "",
+            ).order_by("id")
+        )
+        emp_notes_by_customer = _build_notes_by_customer(emp_notes)
+        emp_rows = _build_combined_rows(emp_tx, emp_exp, emp_notes_by_customer)
+
+        sec_per_page = max(len(emp_rows), 1) if per_page == "all" else int(per_page)
+        param_name = f"e_page_{emp.pk}"
+        emp_paginator = Paginator(emp_rows, sec_per_page)
+        emp_page_obj = emp_paginator.get_page(current_emp_pages[param_name])
+        emp_page_range = emp_paginator.get_elided_page_range(
+            number=emp_page_obj.number,
+            on_each_side=2,
+            on_ends=1,
+        )
+
+        base_extra = dict(current_emp_pages)
+        main_page_param = request.GET.get("page")
+        if main_page_param and main_page_param.isdigit():
+            base_extra["page"] = int(main_page_param)
+
+        def _sec_url(target_page: int) -> str:
+            q = dict(base_extra)
+            q[param_name] = target_page
+            return "?" + _build_query_string(
+                selected_employee_id_str,
+                selected_employee,
+                sort_key,
+                per_page,
+                extra_params=q,
+            )
+
+        sections.append(
+            {
+                "employee": emp,
+                "summary": emp_summary,
+                "rows": emp_page_obj,
+                "page_obj": emp_page_obj,
+                "page_range": emp_page_range,
+                "param_name": param_name,
+                "first_url": _sec_url(1),
+                "last_url": _sec_url(emp_paginator.num_pages),
+                "prev_url": _sec_url(emp_page_obj.previous_page_number()) if emp_page_obj.has_previous() else None,
+                "next_url": _sec_url(emp_page_obj.next_page_number()) if emp_page_obj.has_next() else None,
+                "page_urls": [
+                    (num, _sec_url(num))
+                    for num in emp_page_range
+                    if isinstance(num, int)
+                ],
+                "elided_range": list(emp_page_range),
+            }
+        )
+
+    return sections
+
+
+def accounting_overview(request, year=None, month=None):
+    selected_employee_id_str = (request.GET.get("employee_id") or "").strip()
+    selected_employee = (request.GET.get("employee") or "").strip()
+    sort_key = (request.GET.get("sort") or "-id").strip()
+    order_field = SORT_MAP.get(sort_key, "-id")
+    per_page = _parse_per_page(request.GET.get("per_page"))
+
+    try:
+        page_num = int(request.GET.get("page") or 1)
+    except (TypeError, ValueError):
+        page_num = 1
+    if page_num < 1:
+        page_num = 1
+
+    employees = list(Employee.objects.filter(is_active=True).order_by("name", "id"))
+
+    summary = _build_filtered_summary(
+        employee_id=selected_employee_id_str,
+        employee_name=selected_employee,
+        year=year,
+        month=month,
+    )
+
+    tx_qs = _apply_date_filter(
+        _apply_employee_filter(
+            ServiceTransaction.objects.select_related(
+                "customer",
+                "customer__employee",
+                "service",
+                "payment_type",
+            ).annotate(
+                paid_amount_gel=PAID_GEL_EXPR,
+                cost_gel=COST_GEL_EXPR,
+            ),
+            selected_employee_id_str,
+            selected_employee,
+        ),
+        year=year,
+        month=month,
+    ).order_by(order_field, "id")
+
+    exp_qs = _apply_date_filter(
+        _apply_employee_filter(
+            Expense.objects.select_related(
+                "customer",
+                "customer__employee",
+            ).annotate(
+                amount_gel=EXPENSE_GEL_EXPR,
+            ),
+            selected_employee_id_str,
+            selected_employee,
+        ),
+        year=year,
+        month=month,
+    ).order_by(order_field, "id")
+
+    notes_qs = _apply_employee_filter(
+        Note.objects.select_related("customer", "customer__employee"),
+        selected_employee_id_str,
+        selected_employee,
+    ).order_by("id")
+
+    office_notes_qs = OfficeNote.objects.all().order_by("id")
+
+    tx_list = list(tx_qs)
+    exp_list = list(exp_qs)
+    notes_list = list(notes_qs)
+    notes_by_customer = _build_notes_by_customer(notes_list)
+    combined_rows = _build_combined_rows(tx_list, exp_list, notes_by_customer)
+
+    main_per_page = max(len(combined_rows), 1) if per_page == "all" else int(per_page)
+    paginator = Paginator(combined_rows, main_per_page)
+    rows_page = paginator.get_page(page_num)
+    page_range = paginator.get_elided_page_range(
+        number=rows_page.number,
+        on_each_side=2,
+        on_ends=1,
+    )
+
+    main_qs_base = _build_query_string(
+        selected_employee_id_str,
+        selected_employee,
+        sort_key,
+        per_page,
+        extra_params={
+            k: v for k, v in request.GET.items() if k.startswith("e_page_")
+        },
+    )
+
+    employee_sections = _build_employee_sections(
+        request=request,
+        employees_list=employees,
+        selected_employee_id_str=selected_employee_id_str,
+        selected_employee=selected_employee,
+        order_field=order_field,
+        sort_key=sort_key,
+        per_page=per_page,
+        year=year,
+        month=month,
+    )
+
+    currency_choices = [code for code, _ in Currency.choices]
+
+    context = {
+        "employees": employees,
+        "selected_employee_id": selected_employee_id_str,
+        "selected_employee": selected_employee,
+        "selected_year": year,
+        "selected_month": month,
+        "current_sort": sort_key if sort_key in SORT_MAP else "-id",
+        "allowed_per_page": ALLOWED_PER_PAGE,
+        "per_page": per_page,
+        "summary": summary,
+        "rows": rows_page,
+        "page_range": page_range,
+        "main_qs_base": main_qs_base,
+        "employee_sections": employee_sections,
+        "notes": notes_list,
+        "office_notes": list(office_notes_qs),
+        "service_options": _unique_by_name(Service.objects.all()),
+        "payment_type_options": _unique_by_name(PaymentType.objects.all()),
+        "currency_choices": currency_choices,
+    }
+    return render(request, "tourism/index.html", context)
+
+
+def accounting_overview_api(request, year=None, month=None):
+    selected_employee_id_str = (request.GET.get("employee_id") or "").strip()
+    selected_employee = (request.GET.get("employee") or "").strip()
+    sort_key = (request.GET.get("sort") or "-id").strip()
+    order_field = SORT_MAP.get(sort_key, "-id")
+    per_page = _parse_per_page(request.GET.get("per_page"))
+
+    employees = list(Employee.objects.filter(is_active=True).order_by("name", "id"))
+    summary = _build_filtered_summary(
+        employee_id=selected_employee_id_str,
+        employee_name=selected_employee,
+        year=year,
+        month=month,
+    )
+    sections = _build_employee_sections(
+        request=request,
+        employees_list=employees,
+        selected_employee_id_str=selected_employee_id_str,
+        selected_employee=selected_employee,
+        order_field=order_field,
+        sort_key=sort_key,
+        per_page=per_page,
+        year=year,
+        month=month,
+    )
+
+    serialized_sections = [
+        {
+            "employee_id": sec["employee"].pk,
+            "employee_name": sec["employee"].name,
+            "summary": sec["summary"],
+            "rows_count": len(sec["rows"]),
+        }
+        for sec in sections
+    ]
+
+    return JsonResponse(
+        {
+            "ok": True,
+            "year": year,
+            "month": month,
+            "selected_employee_id": selected_employee_id_str,
+            "selected_employee": selected_employee,
+            "summary": summary,
+            "sections": serialized_sections,
+        }
+    )
 
 
 @require_POST
 def update_transaction_field(request, pk: int):
     tx = get_object_or_404(ServiceTransaction, pk=pk)
-    field_name = request.POST.get("field", "").strip()
-    raw_value = request.POST.get("value", "")
-    is_ajax = _is_ajax(request)
+    field = (request.POST.get("field") or "").strip()
+    raw_value = (request.POST.get("value") or "").strip()
 
-    allowed_fields = {
-        "date",
-        "full_name",
-        "service",
-        "total_price_gel",
-        "paid_amount",
-        "payment_currency",
-        "payment_type",
-        "exchange_rate_paid",
-        "cost",
-        "cost_currency",
-        "purchase_type",
-        "exchange_rate_cost",
-        "bonus",
-        "phone",
-        "note",
-    }
+    try:
+        if field == "date":
+            tx.date = datetime.strptime(raw_value, "%d/%m/%Y").date()
+        elif field == "service":
+            tx.service = Service.objects.filter(pk=int(raw_value)).first() if raw_value else None
+        elif field == "payment_type":
+            tx.payment_type = PaymentType.objects.filter(pk=int(raw_value)).first() if raw_value else None
+        elif field == "payment_currency":
+            tx.payment_currency = raw_value
+        elif field == "cost_currency":
+            tx.cost_currency = raw_value
+        elif field in {"paid_amount", "exchange_rate_paid", "cost", "exchange_rate_cost"}:
+            setattr(tx, field, Decimal(raw_value.replace(",", ".")))
+        else:
+            return JsonResponse({"ok": False, "message": "უცნობი ველი."}, status=400)
 
-    def fail(msg: str):
-        if is_ajax:
-            return JsonResponse({"ok": False, "message": msg}, status=400)
-        messages.error(request, msg)
-        return _redirect_back(request)
+        tx.full_clean()
+        tx.save()
+    except (ValueError, InvalidOperation, Exception) as exc:
+        return JsonResponse({"ok": False, "message": f"შეცდომა: {exc}"}, status=400)
 
-    if field_name not in allowed_fields:
-        return fail("არასწორი ველი.")
+    refreshed = ServiceTransaction.objects.annotate(
+        paid_amount_gel=PAID_GEL_EXPR,
+        cost_gel=COST_GEL_EXPR,
+    ).get(pk=tx.pk)
 
-    if field_name == "date":
-        parsed_dt = _parse_date(raw_value)
-        if not parsed_dt:
-            return fail(f"ტრანზაქცია #{tx.pk}: არასწორი თარიღი.")
-        tx.date = parsed_dt
-    elif field_name in {"full_name", "service"}:
-        val = raw_value.strip()
-        if not val:
-            return fail(f"ტრანზაქცია #{tx.pk}: ეს ველი ცარიელი არ უნდა იყოს.")
-        setattr(tx, field_name, val)
-    elif field_name in {"payment_currency", "cost_currency"}:
-        val = raw_value.strip().upper()
-        if val not in CURRENCY_CHOICES:
-            return fail(f"ტრანზაქცია #{tx.pk}: არასწორი ვალუტა.")
-        setattr(tx, field_name, val)
-    elif field_name in {"payment_type", "purchase_type", "phone", "note"}:
-        val = raw_value.strip()
-        setattr(tx, field_name, val if val else None)
-    elif field_name == "bonus":
-        parsed_dec = _parse_decimal(raw_value, default=None)
-        if raw_value.strip() not in {"", "-"} and parsed_dec is None:
-            return fail(f"ტრანზაქცია #{tx.pk}: არასწორი რიცხვი.")
-        tx.bonus = parsed_dec
-    else:
-        default_dec = Decimal("1.0000") if field_name.startswith("exchange_rate_") else Decimal("0.00")
-        parsed_dec = _parse_decimal(raw_value, default=default_dec)
-        if parsed_dec is None:
-            return fail(f"ტრანზაქცია #{tx.pk}: არასწორი რიცხვითი მნიშვნელობა.")
-        setattr(tx, field_name, parsed_dec)
-
-    tx.save(update_fields=[field_name, "updated_at"])
-    msg = f"ტრანზაქცია #{tx.pk}: ცვლილება შენახულია."
-
-    if is_ajax:
-        all_tx = list(ServiceTransaction.objects.all())
-        all_exp = list(OfficeExpense.objects.all())
-        return JsonResponse(
-            {
-                "ok": True,
-                "message": msg,
-                "tx": {
-                    "id": tx.pk,
-                    "date": tx.date.strftime("%Y-%m-%d"),
-                    "full_name": tx.full_name,
-                    "service": tx.service,
-                    "total_price_gel": str(tx.total_price_gel),
-                    "paid_amount": str(tx.paid_amount),
-                    "payment_currency": tx.payment_currency,
-                    "payment_type": tx.payment_type or "",
-                    "exchange_rate_paid": str(tx.exchange_rate_paid),
-                    "total_paid_gel": str(tx.total_paid_gel),
-                    "debt": str(tx.debt),
-                    "cost": str(tx.cost),
-                    "cost_currency": tx.cost_currency,
-                    "purchase_type": tx.purchase_type or "",
-                    "exchange_rate_cost": str(tx.exchange_rate_cost),
-                    "total_cost_gel": str(tx.total_cost_gel),
-                    "profit": str(tx.profit),
-                    "bonus": str(tx.bonus) if tx.bonus is not None else "",
-                    "phone": tx.phone or "",
-                    "note": tx.note or "",
-                },
-                "summary": _compute_summary(all_tx, all_exp),
-            }
-        )
-
-    messages.success(request, msg)
-    return _redirect_back(request)
+    summary = _build_filtered_summary()
+    return JsonResponse(
+        {
+            "ok": True,
+            "message": "ტრანზაქცია განახლდა.",
+            "tx": {
+                "paid_amount_gel": _fmt_money(refreshed.paid_amount_gel),
+                "cost_gel": _fmt_money(refreshed.cost_gel),
+            },
+            "summary": summary,
+        }
+    )
 
 
 @require_POST
 def update_expense_field(request, pk: int):
-    exp = get_object_or_404(OfficeExpense, pk=pk)
-    field_name = request.POST.get("field", "").strip()
-    raw_value = request.POST.get("value", "")
-    is_ajax = _is_ajax(request)
+    exp = get_object_or_404(Expense, pk=pk)
+    field = (request.POST.get("field") or "").strip()
+    raw_value = (request.POST.get("value") or "").strip()
 
-    allowed_fields = {
-        "office_expense_type",
-        "date",
-        "withdrawn_amount",
-        "withdrawal_currency",
-        "exchange_rate_withdrawal",
-        "recipient_name",
-        "end_of_day_balance",
-        "balance_currency",
-        "month_opening_balance",
-        "note",
-    }
-
-    def fail(msg: str):
-        if is_ajax:
-            return JsonResponse({"ok": False, "message": msg}, status=400)
-        messages.error(request, msg)
-        return _redirect_back(request)
-
-    if field_name not in allowed_fields:
-        return fail("არასწორი ველი.")
-
-    if field_name == "date":
-        parsed_dt = _parse_date(raw_value)
-        if not parsed_dt:
-            return fail(f"ხარჯი #{exp.pk}: არასწორი თარიღი.")
-        exp.date = parsed_dt
-    elif field_name in {"withdrawal_currency", "balance_currency"}:
-        val = raw_value.strip().upper()
-        if val not in CURRENCY_CHOICES:
-            return fail(f"ხარჯი #{exp.pk}: არასწორი ვალუტა.")
-        setattr(exp, field_name, val)
-    elif field_name in {"office_expense_type", "recipient_name", "note"}:
-        val = raw_value.strip()
-        setattr(exp, field_name, val if val else None)
-    elif field_name in {"end_of_day_balance", "month_opening_balance"}:
-        parsed_dec = _parse_decimal(raw_value, default=None)
-        if raw_value.strip() not in {"", "-"} and parsed_dec is None:
-            return fail(f"ხარჯი #{exp.pk}: არასწორი რიცხვი.")
-        setattr(exp, field_name, parsed_dec)
-    else:
-        default_dec = Decimal("1.0000") if field_name == "exchange_rate_withdrawal" else Decimal("0.00")
-        parsed_dec = _parse_decimal(raw_value, default=default_dec)
-        if parsed_dec is None:
-            return fail(f"ხარჯი #{exp.pk}: არასწორი რიცხვითი მნიშვნელობა.")
-        setattr(exp, field_name, parsed_dec)
-
-    exp.save(update_fields=[field_name, "updated_at"])
-    msg = f"ხარჯი #{exp.pk}: ცვლილება შენახულია."
-
-    if is_ajax:
-        all_tx = list(ServiceTransaction.objects.all())
-        all_exp = list(OfficeExpense.objects.all())
-        return JsonResponse(
-            {
-                "ok": True,
-                "message": msg,
-                "exp": {
-                    "id": exp.pk,
-                    "office_expense_type": exp.office_expense_type or "",
-                    "date": exp.date.strftime("%Y-%m-%d"),
-                    "withdrawn_amount": str(exp.withdrawn_amount),
-                    "withdrawal_currency": exp.withdrawal_currency,
-                    "exchange_rate_withdrawal": str(exp.exchange_rate_withdrawal),
-                    "withdrawn_amount_gel": str(exp.withdrawn_amount_gel),
-                    "recipient_name": exp.recipient_name or "",
-                    "end_of_day_balance": str(exp.end_of_day_balance) if exp.end_of_day_balance is not None else "",
-                    "balance_currency": exp.balance_currency,
-                    "month_opening_balance": str(exp.month_opening_balance) if exp.month_opening_balance is not None else "",
-                    "note": exp.note or "",
-                },
-                "summary": _compute_summary(all_tx, all_exp),
-            }
-        )
-
-    messages.success(request, msg)
-    return _redirect_back(request)
-
-
-def accounting_overview(request):
-    selected_employee = request.GET.get("employee", "").strip()
-    if selected_employee not in EMPLOYEES:
-        selected_employee = ""
-
-    sort_param = request.GET.get("sort", "id")
-    allowed_sorts = {
-        "id": "id",
-        "-id": "-id",
-        "date": "date",
-        "-date": "-date",
-    }
-    order_field = allowed_sorts.get(sort_param, "id")
-
-    tx_qs = ServiceTransaction.objects.all()
-    exp_qs = OfficeExpense.objects.all()
-
-    if selected_employee:
-        tx_ids, exp_ids = _get_employee_ids(selected_employee)
-        if tx_ids or exp_ids:
-            tx_qs = tx_qs.filter(pk__in=tx_ids)
-            exp_qs = exp_qs.filter(pk__in=exp_ids)
+    try:
+        if field == "description":
+            exp.description = raw_value
+        elif field == "note":
+            if hasattr(exp, "note"):
+                exp.note = raw_value
+            else:
+                return JsonResponse({"ok": False, "message": "შენიშვნის ველი მოდელში ვერ მოიძებნა."}, status=400)
+        elif field == "date":
+            exp.date = datetime.strptime(raw_value, "%d/%m/%Y").date()
+        elif field == "currency":
+            exp.currency = raw_value
+        elif field == "amount":
+            exp.amount = Decimal(raw_value.replace(",", "."))
         else:
-            tx_qs = tx_qs.filter(note__contains=selected_employee)
-            exp_qs = exp_qs.filter(note__contains=selected_employee)
+            return JsonResponse({"ok": False, "message": "უცნობი ველი."}, status=400)
 
-    all_transactions = list(tx_qs)
-    all_expenses = list(exp_qs)
+        exp.full_clean()
+        exp.save()
+    except (ValueError, InvalidOperation, Exception) as exc:
+        return JsonResponse({"ok": False, "message": f"შეცდომა: {exc}"}, status=400)
 
-    combined_rows = _build_side_by_side_rows(all_transactions, all_expenses, order_field)
-    summary = _compute_summary(all_transactions, all_expenses, total_rows=len(combined_rows))
-    service_options = _get_service_options(all_transactions)
-    payment_type_options = _get_payment_type_options(all_transactions)
+    refreshed = Expense.objects.annotate(
+        amount_gel=EXPENSE_GEL_EXPR,
+    ).get(pk=exp.pk)
 
-    per_page = _parse_per_page(request.GET.get("per_page"), default=25)
-    paginator = Paginator(combined_rows, per_page)
-    rows_page = paginator.get_page(request.GET.get("page"))
-    page_range = paginator.get_elided_page_range(
-        number=rows_page.number, on_each_side=2, on_ends=1
+    summary = _build_filtered_summary()
+    return JsonResponse(
+        {
+            "ok": True,
+            "message": "ხარჯი განახლდა.",
+            "exp": {
+                "amount_gel": _fmt_money(refreshed.amount_gel),
+            },
+            "summary": summary,
+        }
     )
-
-    base_params = request.GET.copy()
-    base_params.pop("page", None)
-    base_qs = base_params.urlencode()
-    qs_prefix = f"{base_qs}&" if base_qs else ""
-
-    context = {
-        "rows": rows_page,
-        "page_range": page_range,
-        "per_page": per_page,
-        "allowed_per_page": [10, 25, 50, 100],
-        "employees": EMPLOYEES,
-        "selected_employee": selected_employee,
-        "service_options": service_options,
-        "payment_type_options": payment_type_options,
-        "currency_choices": CURRENCY_CHOICES,
-        "qs_prefix": qs_prefix,
-        "current_sort": order_field,
-        "summary": summary,
-    }
-    return render(request, "tourism/index.html", context)

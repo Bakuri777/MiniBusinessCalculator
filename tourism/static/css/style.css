@@ -1,0 +1,421 @@
+.acct-wrap {
+    max-width: 100%;
+    padding: 16px;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    color: #1e293b;
+}
+
+.acct-wrap h1 {
+    margin: 0 0 14px;
+    font-size: 22px;
+    font-weight: 700;
+}
+
+.acct-wrap h2 {
+    margin: 24px 0 10px;
+    font-size: 18px;
+    font-weight: 600;
+}
+
+.sec-meta {
+    font-size: 13px;
+    font-weight: 400;
+    color: #64748b;
+    margin-left: 6px;
+}
+
+/* შეტყობინებები */
+.msg-list {
+    list-style: none;
+    padding: 0;
+    margin: 0 0 12px;
+}
+
+.msg-item {
+    padding: 8px 12px;
+    border-radius: 6px;
+    margin-bottom: 6px;
+    font-size: 13px;
+    border: 1px solid transparent;
+}
+
+.msg-item.success {
+    background: #ecfdf5;
+    border-color: #a7f3d0;
+    color: #065f46;
+}
+
+.msg-item.error,
+.msg-item.danger {
+    background: #fef2f2;
+    border-color: #fecaca;
+    color: #991b1b;
+}
+
+/* ფილტრები და ტულბარი */
+.filter-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 12px;
+    font-size: 13px;
+}
+
+.filter-group a {
+    padding: 5px 10px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    background: #ffffff;
+    color: #334155;
+    text-decoration: none;
+    transition: all 0.15s ease;
+}
+
+.filter-group a:hover {
+    background: #f1f5f9;
+}
+
+.filter-group a.active {
+    background: #2563eb;
+    border-color: #2563eb;
+    color: #ffffff;
+    font-weight: 600;
+}
+
+.toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 14px;
+    padding: 8px 12px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+}
+
+.toolbar select {
+    height: 30px;
+    padding: 0 8px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    background: #ffffff;
+    font-size: 13px;
+}
+
+/* შემაჯამებელი ბარათები */
+.cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+    gap: 10px;
+    margin-bottom: 14px;
+}
+
+.card {
+    padding: 10px 12px;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    font-size: 13px;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.card strong {
+    color: #475569;
+    font-size: 12px;
+}
+
+.card span {
+    font-size: 16px;
+    font-weight: 700;
+    color: #0f172a;
+}
+
+/* გაუმჯობესებული პაგინაცია */
+.pager-bar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin: 10px 0;
+    padding: 8px 12px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    font-size: 13px;
+}
+
+.pager-meta {
+    color: #475569;
+}
+
+.pager-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+}
+
+.pager-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 32px;
+    height: 30px;
+    padding: 0 9px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    background: #ffffff;
+    color: #1e293b;
+    text-decoration: none;
+    font-weight: 500;
+    transition: all 0.15s ease;
+}
+
+.pager-btn:hover:not(.disabled):not(.active) {
+    background: #e2e8f0;
+    border-color: #94a3b8;
+}
+
+.pager-btn.active {
+    background: #2563eb;
+    border-color: #2563eb;
+    color: #ffffff;
+}
+
+.pager-btn.disabled {
+    opacity: 0.45;
+    pointer-events: none;
+    background: #f1f5f9;
+}
+
+.pager-dots {
+    padding: 0 5px;
+    color: #64748b;
+}
+
+.pager-jump {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: 8px;
+}
+
+.pager-jump input {
+    width: 58px;
+    height: 30px;
+    padding: 0 6px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    font-size: 13px;
+    text-align: center;
+}
+
+.pager-jump button {
+    height: 30px;
+    padding: 0 10px;
+    border: 1px solid #2563eb;
+    border-radius: 6px;
+    background: #2563eb;
+    color: #ffffff;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.pager-jump button:hover {
+    background: #1d4ed8;
+}
+
+/* ცხრილი და რედაქტირებადი უჯრები */
+.table-scroll {
+    width: 100%;
+    overflow-x: auto;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    background: #ffffff;
+}
+
+.acct-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+}
+
+.acct-table th,
+.acct-table td {
+    border: 1px solid #e2e8f0;
+    padding: 5px 6px;
+    white-space: nowrap;
+}
+
+.acct-table th.num,
+.acct-table td.num,
+.acct-table td.calc-val {
+    text-align: right;
+}
+
+.acct-table th.tx-col {
+    background: #eff6ff;
+    color: #1e3a8a;
+}
+
+.acct-table th.exp-col {
+    background: #fefce8;
+    color: #713f12;
+}
+
+.acct-table td.tx-cell {
+    background: #ffffff;
+}
+
+.acct-table td.exp-cell {
+    background: #fffdf5;
+}
+
+.acct-table td.calc-val {
+    font-weight: 600;
+    background: #f8fafc;
+}
+
+.cell-form {
+    margin: 0;
+}
+
+.cell-input,
+.cell-select {
+    width: 100%;
+    min-width: 72px;
+    height: 26px;
+    padding: 2px 5px;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    font-size: 12px;
+    background: #ffffff;
+    box-sizing: border-box;
+}
+
+.cell-input.num-in {
+    width: 82px;
+    text-align: right;
+}
+
+.cell-input.date-in {
+    width: 92px;
+    text-align: center;
+}
+
+.cell-input.txt {
+    min-width: 130px;
+}
+
+.cell-input.saved,
+.cell-select.saved {
+    border-color: #10b981;
+    background: #ecfdf5;
+}
+
+.cell-input.err,
+.cell-select.err {
+    border-color: #ef4444;
+    background: #fef2f2;
+}
+
+/* მინი-კალენდარი */
+.mini-cal {
+    display: none;
+    position: fixed;
+    z-index: 9999;
+    width: 248px;
+    padding: 8px;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    box-shadow: 0 10px 25px rgba(15, 23, 42, 0.16);
+}
+
+.mini-cal-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 6px;
+    font-weight: 600;
+    font-size: 13px;
+}
+
+.mini-cal-btn {
+    width: 26px;
+    height: 26px;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    background: #f8fafc;
+    cursor: pointer;
+}
+
+.mini-cal-grid {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 2px;
+    text-align: center;
+}
+
+.mini-cal-dow {
+    font-size: 11px;
+    font-weight: 600;
+    color: #64748b;
+    padding: 3px 0;
+}
+
+.mini-cal-day {
+    height: 28px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.mini-cal-day:hover:not(:disabled) {
+    background: #e2e8f0;
+}
+
+.mini-cal-day.selected {
+    background: #2563eb;
+    color: #ffffff;
+    font-weight: 600;
+}
+
+/* შენიშვნები / ნოუთები */
+.notes-section {
+    margin-top: 28px;
+}
+
+.notes-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+    gap: 16px;
+}
+
+.notes-box {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 12px;
+}
+
+.notes-box h3 {
+    margin: 0 0 10px;
+    font-size: 15px;
+}
+
+.note-cell-txt {
+    white-space: normal !important;
+    min-width: 150px;
+}
+
+.note-badge-txt {
+    font-weight: 500;
+    color: #0f172a;
+}
