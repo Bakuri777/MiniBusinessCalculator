@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="auth-wrap">
+    <h2>წვდომა შეზღუდულია</h2>
+    <p>ფინანსური მონაცემების ნახვა მხოლოდ ადმინისტრატორს შეუძლია.</p>
+
+    <form method="post" action="{% url 'logout' %}">
+        {% csrf_token %}
+        <button type="submit">გასვლა</button>
+    </form>
+</div>
+{% endblock %}

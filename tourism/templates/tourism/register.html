@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+
+{% block title %}რეგისტრაცია — ფინანსური აღრიცხვა{% endblock %}
+
+{% block content %}
+<div class="auth-wrapper">
+    <div class="auth-card">
+        <h1 class="auth-title">რეგისტრაცია</h1>
+        <p class="auth-subtitle">შექმენით ახალი მომხმარებლის ანგარიში</p>
+
+        <form method="post" class="auth-form">
+            {% csrf_token %}
+            {{ form.non_field_errors }}
+            {{ form.as_p }}
+            <button type="submit" class="auth-submit">რეგისტრაცია</button>
+        </form>
+
+        <div class="auth-footer">
+            უკვე გაქვთ ანგარიში? <a href="{% url 'login' %}">შესვლა</a>
+        </div>
+    </div>
+</div>
+{% endblock content %}

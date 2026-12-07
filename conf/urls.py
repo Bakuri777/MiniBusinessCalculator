@@ -17,9 +17,21 @@ Including another URLconf
 
 
 from django.contrib import admin
+from django.contrib.auth import views as auth_views
 from django.urls import include, path
+from tourism.views import custom_logout, register
 
 urlpatterns = [
     path("admin/", admin.site.urls),
-    path("tourism/", include("tourism.urls")),
+    path(
+        "accounts/login/",
+        auth_views.LoginView.as_view(
+            template_name="tourism/login.html",
+            redirect_authenticated_user=True,
+        ),
+        name="login",
+    ),
+    path("accounts/logout/", custom_logout, name="logout"),
+    path("accounts/register/", register, name="register"),
+    path("", include("tourism.urls")),
 ]

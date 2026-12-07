@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+
+{% block title %}შესვლა — ფინანსური აღრიცხვა{% endblock %}
+
+{% block content %}
+<div class="auth-wrapper" style="text-align: center;">
+    <div class="auth-card" style="text-align: center;">
+        <h1 class="auth-title">სისტემაში შესვლა</h1>
+        <p class="auth-subtitle">შეიყვანეთ მომხმარებლის სახელი და პაროლი</p>
+
+        <form method="post" class="auth-form">
+            {% csrf_token %}
+            {{ form.non_field_errors }}
+            {{ form.as_p }}
+            <button type="submit" class="auth-submit">შესვლა</button>
+        </form>
+
+        <div class="auth-footer">
+            არ გაქვთ ანგარიში? <a href="{% url 'register' %}">რეგისტრაცია</a>
+        </div>
+    </div>
+</div>
+{% endblock content %}

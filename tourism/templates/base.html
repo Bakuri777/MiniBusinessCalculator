@@ -9,17 +9,46 @@
     {% block extra_css %}{% endblock %}
 </head>
 <body>
-    <header>
-        {% block header %}{% endblock %}
+    <header class="site-header" style="width:100%; max-width:100%;">
+        <nav class="site-nav" aria-label="მთავარი ნავიგაცია" style="width:100%; max-width:100%; display:flex; justify-content:space-between; align-items:center;">
+            <div class="nav-left" style="display:flex; align-items:center; gap:10px;">
+                {% if request.user.is_authenticated %}
+                    {% if request.user.is_staff or request.user.is_superuser or request.user.employee_profile %}
+                        <a href="{% url 'accounting:overview' %}" class="nav-link">ჩემი აღრიცხვა</a>
+                    {% endif %}
+                    {% if request.user.is_staff or request.user.is_superuser %}
+                        <a href="{% url 'admin:index' %}" class="nav-link admin-link">ადმინ პანელი</a>
+                    {% endif %}
+                {% endif %}
+            </div>
+
+            <div class="nav-right" style="margin-left:auto; display:flex; align-items:center; gap:10px;">
+                {% if request.user.is_authenticated %}
+                    <span class="nav-user-badge">
+                        <span>{{ request.user.username }}</span>
+                        {% if request.user.is_staff or request.user.is_superuser %}
+                            <span class="nav-role-tag">ადმინი</span>
+                        {% elif request.user.employee_profile %}
+                            <span class="nav-role-tag">{{ request.user.employee_profile.name }}</span>
+                        {% else %}
+                            <span class="nav-role-tag">მომხმარებელი</span>
+                        {% endif %}
+                    </span>
+                    <form method="post" action="{% url 'logout' %}" class="logout-form" style="margin:0;">
+                        {% csrf_token %}
+                        <button type="submit" class="logout-btn">გასვლა</button>
+                    </form>
+                {% else %}
+                    <a href="{% url 'login' %}" class="nav-link">შესვლა</a>
+                    <a href="{% url 'register' %}" class="nav-link">რეგისტრაცია</a>
+                {% endif %}
+            </div>
+        </nav>
     </header>
 
-    <main>
+    <main class="site-main">
         {% block content %}{% endblock %}
     </main>
-
-    <footer>
-        {% block footer %}{% endblock %}
-    </footer>
 
     {% block extra_js %}{% endblock %}
 </body>

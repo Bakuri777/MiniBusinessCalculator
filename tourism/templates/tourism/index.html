@@ -2,10 +2,17 @@
 
 {% block content %}
 <div class="acct-wrap">
-    <h1>
-        ფინანსური აღრიცხვა
-        {% if selected_employee %}— {{ selected_employee }}{% else %}— ყველა თანამშრომელი{% endif %}
-    </h1>
+    <div class="page-hero">
+        <div>
+            <h1 class="page-hero-title">
+                ფინანსური აღრიცხვა — {% if selected_employee %}{{ selected_employee }}{% else %}ყველა თანამშრომელი{% endif %}
+            </h1>
+            <p class="page-hero-sub">ტრანზაქციების, ხარჯებისა და ფინანსური შეჯამების მართვა</p>
+        </div>
+        <span class="page-role-pill">
+            {{ request.user.username }} · {% if is_admin %}ადმინისტრატორი{% else %}თანამშრომელი{% endif %}
+        </span>
+    </div>
 
     <ul class="msg-list" id="ajax-messages">
         {% for message in messages %}
@@ -13,6 +20,7 @@
         {% endfor %}
     </ul>
 
+    {% if is_admin %}
     <div class="filter-group" id="employee-filter-group">
         <strong>თანამშრომელი:</strong>
         <a href="?sort={{ current_sort }}&per_page={{ per_page }}&page=1"
@@ -24,6 +32,7 @@
             </a>
         {% endfor %}
     </div>
+    {% endif %}
 
     <div class="toolbar">
         <div class="filter-group" style="margin-bottom:0;">
@@ -665,16 +674,10 @@
         });
     });
 
-    document.querySelectorAll(".pager-bar a.pager-btn").forEach((link) => {
-        link.addEventListener("click", () => {
-            sessionStorage.setItem("acct_scroll_y", String(window.scrollY));
-        });
-    });
-
     const savedScrollY = sessionStorage.getItem("acct_scroll_y");
     if (savedScrollY !== null) {
         sessionStorage.removeItem("acct_scroll_y");
-        window.scrollTo({ top: parseInt(savedScrollY, 10) || 0, behavior: "instant" });
+        window.scrollTo(0, parseInt(savedScrollY, 10) || 0);
     }
 })();
 </script>

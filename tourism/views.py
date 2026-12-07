@@ -2,11 +2,14 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlencode
 
+from django.contrib.auth import login, logout
+from django.contrib.auth.forms import UserCreationForm
 from django.core.paginator import Paginator
 from django.db.models import Case, DecimalField, F, Sum, Value, When
 from django.db.models.functions import Coalesce
 from django.http import JsonResponse
-from django.shortcuts import get_object_or_404, render
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.views.decorators.http import require_POST
 
 from .models import (
@@ -34,6 +37,54 @@ DEC_FIELD = DecimalField(max_digits=14, decimal_places=2)
 RATE_FIELD = DecimalField(max_digits=14, decimal_places=6)
 ZERO_DEC = Value(Decimal("0.00"), output_field=DEC_FIELD)
 ONE_DEC = Value(Decimal("1.00"), output_field=DEC_FIELD)
+
+
+@require_POST
+def custom_logout(request):
+    logout(request)
+    return redirect("login")
+
+
+def is_admin_user(user) -> bool:
+    return bool(user and user.is_authenticated and (user.is_staff or user.is_superuser))
+
+
+def get_user_employee(user):
+    if not user or not user.is_authenticated:
+        return None
+    return Employee.objects.filter(user=user, is_active=True).first()
+
+
+def _resolve_access_scope(request, requested_emp_id: str, requested_emp_name: str):
+    """
+    აბრუნებს:
+    (allowed: bool, is_admin: bool, scoped_emp_id: str, scoped_emp_name: str, visible_employees: list)
+    """
+    if not request.user.is_authenticated:
+        return False, False, "", "", []
+
+    if is_admin_user(request.user):
+        all_active = list(Employee.objects.filter(is_active=True).order_by("name", "id"))
+        return True, True, requested_emp_id, requested_emp_name, all_active
+
+    emp = get_user_employee(request.user)
+    if not emp:
+        return False, False, "", "", []
+
+    return True, False, str(emp.pk), "", [emp]
+
+
+def _can_modify_record_employee(request, record_employee_id) -> bool:
+    if is_admin_user(request.user):
+        return True
+    emp = get_user_employee(request.user)
+    return bool(emp and record_employee_id is not None and emp.pk == record_employee_id)
+
+
+def _access_json_denied(request):
+    if not request.user.is_authenticated:
+        return JsonResponse({"ok": False, "message": "საჭიროა ავტორიზაცია."}, status=401)
+    return JsonResponse({"ok": False, "message": "წვდომა შეზღუდულია."}, status=403)
 
 
 def _gel_expr_with_rate(amount_field: str, currency_field: str, rate_field: str):
@@ -367,9 +418,44 @@ def _build_employee_sections(
     return sections
 
 
+def register(request):
+    if request.user.is_authenticated:
+        if is_admin_user(request.user) or get_user_employee(request.user):
+            return redirect("accounting:overview")
+        return render(request, "tourism/no_access.html", status=403)
+
+    if request.method == "POST":
+        form = UserCreationForm(request.POST)
+        if form.is_valid():
+            user = form.save(commit=False)
+            user.is_staff = False
+            user.is_superuser = False
+            user.save()
+            login(request, user)
+            return render(request, "tourism/no_access.html", status=403)
+    else:
+        form = UserCreationForm()
+
+    return render(request, "tourism/register.html", {"form": form})
+
+
 def accounting_overview(request, year=None, month=None):
-    selected_employee_id_str = (request.GET.get("employee_id") or "").strip()
-    selected_employee = (request.GET.get("employee") or "").strip()
+    if not request.user.is_authenticated:
+        login_url = reverse("login")
+        return redirect(f"{login_url}?next={request.get_full_path()}")
+
+    raw_emp_id = (request.GET.get("employee_id") or "").strip()
+    raw_emp_name = (request.GET.get("employee") or "").strip()
+
+    allowed, is_admin, emp_id_str, selected_employee, employees = _resolve_access_scope(
+        request, raw_emp_id, raw_emp_name
+    )
+    if not allowed:
+        return render(request, "tourism/no_access.html", status=403)
+
+    if not is_admin and employees:
+        selected_employee = employees[0].name
+
     sort_key = (request.GET.get("sort") or "-id").strip()
     order_field = SORT_MAP.get(sort_key, "-id")
     per_page = _parse_per_page(request.GET.get("per_page"))
@@ -381,10 +467,8 @@ def accounting_overview(request, year=None, month=None):
     if page_num < 1:
         page_num = 1
 
-    employees = list(Employee.objects.filter(is_active=True).order_by("name", "id"))
-
     summary = _build_filtered_summary(
-        employee_id=selected_employee_id_str,
+        employee_id=emp_id_str,
         employee_name=selected_employee,
         year=year,
         month=month,
@@ -401,7 +485,7 @@ def accounting_overview(request, year=None, month=None):
                 paid_amount_gel=PAID_GEL_EXPR,
                 cost_gel=COST_GEL_EXPR,
             ),
-            selected_employee_id_str,
+            emp_id_str,
             selected_employee,
         ),
         year=year,
@@ -416,7 +500,7 @@ def accounting_overview(request, year=None, month=None):
             ).annotate(
                 amount_gel=EXPENSE_GEL_EXPR,
             ),
-            selected_employee_id_str,
+            emp_id_str,
             selected_employee,
         ),
         year=year,
@@ -425,11 +509,11 @@ def accounting_overview(request, year=None, month=None):
 
     notes_qs = _apply_employee_filter(
         Note.objects.select_related("customer", "customer__employee"),
-        selected_employee_id_str,
+        emp_id_str,
         selected_employee,
     ).order_by("id")
 
-    office_notes_qs = OfficeNote.objects.all().order_by("id")
+    office_notes_qs = OfficeNote.objects.all().order_by("id") if is_admin else OfficeNote.objects.none()
 
     tx_list = list(tx_qs)
     exp_list = list(exp_qs)
@@ -447,7 +531,7 @@ def accounting_overview(request, year=None, month=None):
     )
 
     main_qs_base = _build_query_string(
-        selected_employee_id_str,
+        emp_id_str,
         selected_employee,
         sort_key,
         per_page,
@@ -459,7 +543,7 @@ def accounting_overview(request, year=None, month=None):
     employee_sections = _build_employee_sections(
         request=request,
         employees_list=employees,
-        selected_employee_id_str=selected_employee_id_str,
+        selected_employee_id_str=emp_id_str,
         selected_employee=selected_employee,
         order_field=order_field,
         sort_key=sort_key,
@@ -471,8 +555,9 @@ def accounting_overview(request, year=None, month=None):
     currency_choices = [code for code, _ in Currency.choices]
 
     context = {
+        "is_admin": is_admin,
         "employees": employees,
-        "selected_employee_id": selected_employee_id_str,
+        "selected_employee_id": emp_id_str,
         "selected_employee": selected_employee,
         "selected_year": year,
         "selected_month": month,
@@ -494,15 +579,24 @@ def accounting_overview(request, year=None, month=None):
 
 
 def accounting_overview_api(request, year=None, month=None):
-    selected_employee_id_str = (request.GET.get("employee_id") or "").strip()
-    selected_employee = (request.GET.get("employee") or "").strip()
+    raw_emp_id = (request.GET.get("employee_id") or "").strip()
+    raw_emp_name = (request.GET.get("employee") or "").strip()
+
+    allowed, is_admin, emp_id_str, selected_employee, employees = _resolve_access_scope(
+        request, raw_emp_id, raw_emp_name
+    )
+    if not allowed:
+        return _access_json_denied(request)
+
+    if not is_admin and employees:
+        selected_employee = employees[0].name
+
     sort_key = (request.GET.get("sort") or "-id").strip()
     order_field = SORT_MAP.get(sort_key, "-id")
     per_page = _parse_per_page(request.GET.get("per_page"))
 
-    employees = list(Employee.objects.filter(is_active=True).order_by("name", "id"))
     summary = _build_filtered_summary(
-        employee_id=selected_employee_id_str,
+        employee_id=emp_id_str,
         employee_name=selected_employee,
         year=year,
         month=month,
@@ -510,7 +604,7 @@ def accounting_overview_api(request, year=None, month=None):
     sections = _build_employee_sections(
         request=request,
         employees_list=employees,
-        selected_employee_id_str=selected_employee_id_str,
+        selected_employee_id_str=emp_id_str,
         selected_employee=selected_employee,
         order_field=order_field,
         sort_key=sort_key,
@@ -534,7 +628,7 @@ def accounting_overview_api(request, year=None, month=None):
             "ok": True,
             "year": year,
             "month": month,
-            "selected_employee_id": selected_employee_id_str,
+            "selected_employee_id": emp_id_str,
             "selected_employee": selected_employee,
             "summary": summary,
             "sections": serialized_sections,
@@ -544,7 +638,17 @@ def accounting_overview_api(request, year=None, month=None):
 
 @require_POST
 def update_transaction_field(request, pk: int):
-    tx = get_object_or_404(ServiceTransaction, pk=pk)
+    if not request.user.is_authenticated:
+        return _access_json_denied(request)
+
+    tx = get_object_or_404(
+        ServiceTransaction.objects.select_related("customer", "customer__employee"),
+        pk=pk,
+    )
+    rec_emp_id = tx.customer.employee_id if tx.customer else None
+    if not _can_modify_record_employee(request, rec_emp_id):
+        return _access_json_denied(request)
+
     field = (request.POST.get("field") or "").strip()
     raw_value = (request.POST.get("value") or "").strip()
 
@@ -574,7 +678,12 @@ def update_transaction_field(request, pk: int):
         cost_gel=COST_GEL_EXPR,
     ).get(pk=tx.pk)
 
-    summary = _build_filtered_summary()
+    if is_admin_user(request.user):
+        summary = _build_filtered_summary()
+    else:
+        emp = get_user_employee(request.user)
+        summary = _build_filtered_summary(employee_id=str(emp.pk)) if emp else _build_filtered_summary()
+
     return JsonResponse(
         {
             "ok": True,
@@ -590,7 +699,17 @@ def update_transaction_field(request, pk: int):
 
 @require_POST
 def update_expense_field(request, pk: int):
-    exp = get_object_or_404(Expense, pk=pk)
+    if not request.user.is_authenticated:
+        return _access_json_denied(request)
+
+    exp = get_object_or_404(
+        Expense.objects.select_related("customer", "customer__employee"),
+        pk=pk,
+    )
+    rec_emp_id = exp.customer.employee_id if exp.customer else None
+    if not _can_modify_record_employee(request, rec_emp_id):
+        return _access_json_denied(request)
+
     field = (request.POST.get("field") or "").strip()
     raw_value = (request.POST.get("value") or "").strip()
 
@@ -620,7 +739,12 @@ def update_expense_field(request, pk: int):
         amount_gel=EXPENSE_GEL_EXPR,
     ).get(pk=exp.pk)
 
-    summary = _build_filtered_summary()
+    if is_admin_user(request.user):
+        summary = _build_filtered_summary()
+    else:
+        emp = get_user_employee(request.user)
+        summary = _build_filtered_summary(employee_id=str(emp.pk)) if emp else _build_filtered_summary()
+
     return JsonResponse(
         {
             "ok": True,

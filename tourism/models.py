@@ -1,5 +1,9 @@
 from decimal import Decimal
 from django.db import models
+from django.conf import settings
+
+
+
 
 
 class Currency(models.TextChoices):
@@ -18,11 +22,16 @@ class Currency(models.TextChoices):
 
 
 class Employee(models.Model):
-    name = models.CharField(max_length=100)
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="employee_profile",
+        verbose_name="მომხმარებელი",
+    )
+    name = models.CharField(max_length=150)
     is_active = models.BooleanField(default=True)
-
-    def __str__(self):
-        return self.name
 
 
 class Service(models.Model):

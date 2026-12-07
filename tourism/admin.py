@@ -1,5 +1,6 @@
 from django.contrib import admin
 from django.db.models import Q
+from .models import Employee
 
 from .models import (
     Cashbox,
@@ -60,12 +61,6 @@ class EmployeeFilter(admin.SimpleListFilter):
 
         return queryset.filter(q).distinct()
 
-
-@admin.register(Employee)
-class EmployeeAdmin(admin.ModelAdmin):
-    list_display = ("id", "name", "is_active")
-    list_filter = ("is_active",)
-    search_fields = ("name",)
 
 
 @admin.register(Service)
@@ -258,3 +253,12 @@ class OfficeNoteAdmin(admin.ModelAdmin):
     @admin.display(description="Employee", ordering="customer__employee__name")
     def employee_name(self, obj):
         return obj.customer.employee.name if obj.customer and obj.customer.employee else "—"
+
+
+@admin.register(Employee)
+class EmployeeAdmin(admin.ModelAdmin):
+    list_display = ("id", "name", "user", "is_active")
+    list_display_links = ("id", "name")
+    list_filter = ("is_active",)
+    search_fields = ("name", "user__username", "user__email")
+    autocomplete_fields = ("user",)
